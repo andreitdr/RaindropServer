@@ -5,6 +5,7 @@ using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
 using RaindropServer.E2ee;
+using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using RaindropServer.Users;
 
@@ -122,6 +123,18 @@ public abstract class RelationalDatabaseDriver : IDatabaseDriver
         new RelationalAttachmentStore(this, options.ConnectionString);
 
     /// <inheritdoc />
+    public IReadMarkerStore CreateReadMarkerStore(DatabaseOptions options) =>
+        new RelationalReadMarkerStore(this, options.ConnectionString);
+
+    /// <inheritdoc />
+    public INotificationMuteStore CreateNotificationMuteStore(DatabaseOptions options) =>
+        new RelationalNotificationMuteStore(this, options.ConnectionString);
+
+    /// <inheritdoc />
+    public IPushTargetStore CreatePushTargetStore(DatabaseOptions options) =>
+        new RelationalPushTargetStore(this, options.ConnectionString);
+
+    /// <inheritdoc />
     public async Task EnsureSchemaAsync(DatabaseOptions options, CancellationToken cancellationToken)
     {
         await using var connection = CreateConnection(options.ConnectionString);
@@ -167,7 +180,10 @@ public abstract class RelationalDatabaseDriver : IDatabaseDriver
         "raindrop_mls_group_bans",
         "raindrop_encrypted_messages",
         "raindrop_message_reports",
-        "raindrop_attachments"
+        "raindrop_attachments",
+        "raindrop_read_markers",
+        "raindrop_notification_mutes",
+        "raindrop_push_targets"
     ];
 
     /// <inheritdoc />

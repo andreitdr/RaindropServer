@@ -15,7 +15,7 @@ Checked out side by side in one folder:
 
 | Project | What it is |
 |---|---|
-| **RaindropServer** (this repo) | The backend: accounts, roles, channels, messages, attachments, voice, push events, and the MLS delivery service |
+| **RaindropServer** (this repo) | The backend: accounts, roles, channels, messages, attachments, voice, push events, notifications (unread state, mutes, phone pushes through a [push gateway](docs/push-gateway.md)), and the MLS delivery service |
 | [`../RaindropCrypto`](../RaindropCrypto) | The end-to-end encryption core: Rust, MLS (RFC 9420) over OpenMLS. Runs on clients only — **this server never links it and never holds a private key** |
 | [`../RaindropClient`](../RaindropClient) | The Flutter app (macOS, Windows, Linux, iOS, Android), which compiles RaindropCrypto into itself |
 
@@ -29,7 +29,7 @@ contracts are each other's only compatibility reference.
 **[`docs/`](docs/README.md) is the reference wiki** — one file per area, kept current with the code.
 Start with:
 
-- [Architecture overview](docs/architecture-overview.md) — the seven projects and how they fit
+- [Architecture overview](docs/architecture-overview.md) — the eleven projects and how they fit
 - [Roadmap](docs/roadmap.md) — what is implemented, what is not, what is not planned
 - [Configuration](docs/configuration.md) — `raindrop.json`, environment variables, the owner console
 - [Local development & Docker](docs/local-development-and-docker.md) — running the whole stack

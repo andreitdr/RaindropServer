@@ -28,7 +28,11 @@ public sealed class EventGrpcService : Proto.EventService.EventServiceBase
         IServerStreamWriter<Proto.ConnectResponse> responseStream,
         ServerCallContext context)
     {
-        var connection = new GrpcEventConnection(context.Session(), _encoder, _options);
+        // Hidden only when the client asks: anything else, an older client included, counts as online.
+        var hidden = string.Equals(
+            context.RequestHeaders.GetValue(GrpcEventConnection.PresenceHeader), "hidden", StringComparison.OrdinalIgnoreCase);
+
+        var connection = new GrpcEventConnection(context.Session(), _encoder, _options, visible: !hidden);
 
         using (_registry.Register(connection))
             await connection.RunAsync(requestStream, responseStream, _registry, context.CancellationToken);

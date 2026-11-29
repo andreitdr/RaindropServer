@@ -15,15 +15,21 @@ than a directory of many, so `MemberService` reads the user store (see [Users](u
 [`PresenceStatus`](../RaindropServer/Members/PresenceStatus.cs) is `Online` or `Offline`.
 [`StreamPresenceTracker`](../RaindropServer/Members/StreamPresenceTracker.cs), the default
 `IPresenceTracker`, answers it from the event stream registry: **a member is online exactly while they
-have an [event stream](events.md) open.**
+have a visible [event stream](events.md) open.**
 
-A signed-in client keeps one stream open per server and sends a heartbeat on it every 20 seconds. The
+A client that sends notifications also keeps a *hidden* stream open to every server it is signed in
+to, so that it hears about messages in servers it is not showing. A hidden stream does not count: it
+carries no presence, and it only becomes visible when the client asks
+([Hidden streams](events.md#hidden-streams)). The tracker reads `IEventConnectionRegistry.VisibleUserIds()`
+for that reason. The [owner dashboard](dashboard.md) still counts every connection.
+
+A signed-in client keeps a stream open per server and sends a heartbeat on it every 20 seconds. The
 stream is closed when its session ends, and also when the heartbeats stop for
 `EventOptions.HeartbeatTimeout` (60 s). Three consequences follow:
 
 - A client that was killed rather than closed cleanly reads as offline about a minute later.
 - A session alone does not count. A client that logged in but has not opened its stream is not
-  listening, so it is not "around".
+  listening, so it is not "around". Neither is one that has only a hidden stream.
 - Everybody reads as offline after a server restart, until their clients reconnect.
 
 The tracker is a seam: a server that wants a different idea of presence (members setting their own
@@ -32,7 +38,7 @@ status, say) replaces `IPresenceTracker` and nothing else changes.
 ### Presence is pushed
 
 [`PresenceBroadcaster`](../RaindropServer/Members/PresenceBroadcaster.cs) is an `IEventStreamListener`
-and an `ISessionListener`. It runs when a member's first stream opens or last one closes, and after
+and an `ISessionListener`. It runs when a member's first visible stream opens or last one closes or is hidden, and after
 every login, logout, password change or departure. Each time, it asks the `IPresenceTracker` for that
 member's presence and publishes `member.presence` (see [Events](events.md)). It asks the tracker rather
 than reading streams itself, so a server that swaps in a different idea of presence gets events that
@@ -49,7 +55,7 @@ is the protobuf enum `raindrop.v1.Presence`; a new status takes the next free nu
 its place in a roster. Clients sort by their own copy of the display order, never by the numbers, and
 a value a client is too old to know decodes to `PRESENCE_UNSPECIFIED`, which it shows as offline.
 
-The registry answers presence for the whole roster in one call, `IEventConnectionRegistry.ConnectedUserIds()`,
+The registry answers presence for the whole roster in one call, `IEventConnectionRegistry.VisibleUserIds()`,
 so building a roster costs one call regardless of how many members it has.
 
 ## Paging

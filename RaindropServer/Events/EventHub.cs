@@ -82,7 +82,7 @@ public sealed class EventHub : IEventPublisher, IEventConnectionRegistry, ISessi
         else if (!_sessions.IsActive(connection.Session.Token))
             connection.Close(EventCloseReason.SessionEnded);
 
-        if (CountFor(connection.Session.UserId) == 1)
+        if (connection.Visible && VisibleCountFor(connection.Session.UserId) == 1)
             NotifyStreamsChanged(connection.Session.UserId);
 
         return new Registration(this, connection);
@@ -98,6 +98,27 @@ public sealed class EventHub : IEventPublisher, IEventConnectionRegistry, ISessi
     /// <inheritdoc />
     public IReadOnlySet<Guid> ConnectedUserIds() =>
         _connections.Values.Select(connection => connection.Session.UserId).ToHashSet();
+
+    /// <inheritdoc />
+    public IReadOnlySet<Guid> VisibleUserIds() =>
+        _connections.Values.Where(connection => connection.Visible).Select(connection => connection.Session.UserId).ToHashSet();
+
+    /// <inheritdoc />
+    public bool HasDeviceConnection(Guid userId, Guid deviceId) =>
+        _connections.Values.Any(connection => connection.Session.UserId == userId && connection.Session.DeviceId == deviceId);
+
+    /// <inheritdoc />
+    public void VisibilityChanged(IEventConnection connection)
+    {
+        if (!_connections.ContainsKey(connection.Id))
+            return;
+
+        // Only the first visible connection opening, or the last one going, changes whether the member
+        // is online; announcing anyway would be harmless, but noisy.
+        var visible = VisibleCountFor(connection.Session.UserId);
+        if (connection.Visible ? visible == 1 : visible == 0)
+            NotifyStreamsChanged(connection.Session.UserId);
+    }
 
     // ── ISessionListener ─────────────────────────────────────────────────────
 
@@ -228,8 +249,8 @@ public sealed class EventHub : IEventPublisher, IEventConnectionRegistry, ISessi
             connection.Deliver(ready);
     }
 
-    private int CountFor(Guid userId) =>
-        _connections.Values.Count(connection => connection.Session.UserId == userId);
+    private int VisibleCountFor(Guid userId) =>
+        _connections.Values.Count(connection => connection.Session.UserId == userId && connection.Visible);
 
     /// <summary>
     /// Tells every <see cref="IEventStreamListener"/> that a member started or stopped listening. Not
@@ -341,7 +362,8 @@ public sealed class EventHub : IEventPublisher, IEventConnectionRegistry, ISessi
     {
         public void Dispose()
         {
-            if (hub._connections.TryRemove(connection.Id, out _) && hub.CountFor(connection.Session.UserId) == 0)
+            if (hub._connections.TryRemove(connection.Id, out _) && connection.Visible
+                && hub.VisibleCountFor(connection.Session.UserId) == 0)
                 hub.NotifyStreamsChanged(connection.Session.UserId);
         }
     }

@@ -2,7 +2,7 @@
 
 ## Solution layout
 
-RaindropServer is a `.sln` of nine projects, all targeting `net10.0`, built next to a sibling checkout of
+RaindropServer is a `.sln` of eleven projects, all targeting `net10.0`, built next to a sibling checkout of
 [RaindropProto](../../RaindropProto/README.md), which holds the wire protocol:
 
 | Project | Role |
@@ -15,6 +15,8 @@ RaindropServer is a `.sln` of nine projects, all targeting `net10.0`, built next
 | [`RaindropServer.Voice.LiveKit/`](../RaindropServer.Voice.LiveKit/) | Media module: carries voice calls on a LiveKit sidecar — tokens, the room API (binary Twirp, over LiveKit's RoomService messages vendored in `Protos/`), and the signalling relay. Idle unless `voice.provider` names it. See [Voice](voice.md). |
 | [`RaindropServer.Dashboard/`](../RaindropServer.Dashboard/) | The owner's web dashboard, on a port of its own: status, resource use, the machine or container, clients and accounts, account recovery. Its own sign-in; never reachable on the client port. Idle unless `dashboard.enabled`. See [Owner dashboard](dashboard.md). |
 | [`ServerCli/`](../ServerCli/) | The executable everyone runs. Reads `raindrop.json`, enables one database module, registers the domain and the gRPC transport, starts the server, and hosts the owner's console. `ServerCli probe <url>` asks a running server for its handshake instead. |
+| [`PushGateway/`](../PushGateway/) | A small, stateless service that the **app publisher** runs, never a server owner: it holds the APNs and FCM credentials and forwards the encrypted pushes servers send it. Knows nothing of the library. See [Push gateway](push-gateway.md). |
+| [`PushGateway.Tests/`](../PushGateway.Tests/) | xUnit tests for the gateway, hosting it in memory with fake APNs and FCM handlers. |
 | [`RaindropServer.Tests/`](../RaindropServer.Tests/) | xUnit tests for the library and the CLI's wiring — services, stores, configuration, attachments, identity and MLS framing — and, in `GrpcTests.cs`, the whole server in memory called through a real gRPC client. Runs on SQLite, so it needs no database server. See [CI & releases](ci-and-releases.md). |
 
 Each database module is a separate assembly holding one `IDatabaseDriver` implementation and the
@@ -51,7 +53,8 @@ RaindropServer/
   E2ee/                           — devices, certificates, the link relay, the MLS delivery service
   Events/                         — IEventPublisher, the connection registry, IEventEncoder,
                                     IServerEventHandler (push); no transport
-  Members/                        — the roster and presence (online while an event stream is open)
+  Members/                        — the roster and presence (online while a visible event stream is open)
+  Notifications/                  — read markers, mutes, push targets, the push dispatcher and gateway client
   Roles/                          — permissions and role management
   Security/                       — TLS certificates, the server identity key, Ed25519 signatures, file permissions
   Users/                          — accounts, sessions, password hashing, retention cleanup

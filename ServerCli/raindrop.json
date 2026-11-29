@@ -133,5 +133,15 @@
       "apiSecret": "s6rJRNNqo6ra0i1BCw4n1EeDP3pLy7c0O0NeJT0zBryM1Gwx",
       "allowWeakSecret": false
     }
+  },
+
+  // Phone pushes. Self-hosted servers cannot hold the app's Apple and Google push credentials, so they
+  // go through a push gateway run by whoever publishes the app. Each push is encrypted to the phone it
+  // is for and says only who wrote in which channel, never what. Left out (or empty), this server does
+  // not push, and phones hear about messages only while the app is running. Also settable through
+  // RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL.
+  "notifications": {
+    "pushGatewayUrl": "",
+    "pushTimeoutSeconds": 10
   }
 }

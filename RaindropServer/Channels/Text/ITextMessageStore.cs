@@ -30,6 +30,24 @@ public interface ITextMessageStore
     Task<IReadOnlyList<TextMessageRecord>> ReadHistoryAsync(
         Guid channelId, MessageCursor? before, int limit, CancellationToken cancellationToken);
 
+    /// <summary>
+    /// Reads one page of a channel's history going forward, oldest first, starting just after
+    /// <paramref name="after"/>. Tombstones are included. A store written before history could be read
+    /// forward refuses.
+    /// </summary>
+    Task<IReadOnlyList<TextMessageRecord>> ReadHistoryAfterAsync(
+        Guid channelId, MessageCursor after, int limit, CancellationToken cancellationToken) =>
+        throw new NotSupportedException($"{GetType().Name} cannot read history forward.");
+
+    /// <summary>
+    /// The newest message in a channel that is not deleted, leaving out those written by
+    /// <paramref name="excludingAuthor"/> when it is given — what a channel's unread state is measured
+    /// against. Null when there is none. A store written before read markers refuses.
+    /// </summary>
+    Task<TextMessageRecord?> FindLatestAsync(
+        Guid channelId, Guid? excludingAuthor, CancellationToken cancellationToken) =>
+        throw new NotSupportedException($"{GetType().Name} cannot find a channel's latest message.");
+
     /// <summary>Removes every message in a channel, for when the channel itself is deleted.</summary>
     Task DeleteChannelMessagesAsync(Guid channelId, CancellationToken cancellationToken);
 

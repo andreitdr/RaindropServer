@@ -43,7 +43,10 @@ public sealed class GrpcServer : IAsyncDisposable
         Action<EventOptions>? events = null,
         IVoiceTransport? voice = null,
         Action<VoiceOptions>? configureVoice = null,
-        ServerIdentity? identity = null)
+        ServerIdentity? identity = null,
+        Action<RaindropServer.Channels.ChannelOptions>? channels = null,
+        Action<RaindropServer.Notifications.NotificationOptions>? notifications = null,
+        RaindropServer.Notifications.IPushGateway? pushGateway = null)
     {
         var folder = Path.Combine(Path.GetTempPath(), $"raindrop-grpc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
@@ -59,7 +62,13 @@ public sealed class GrpcServer : IAsyncDisposable
         if (identity is not null)
             services.AddSingleton(identity);
 
+        // And the push gateway: the notifications subsystem only fills in the HTTP one.
+        if (pushGateway is not null)
+            services.AddSingleton(pushGateway);
+
         services.AddRaindropServer(
+            configureChannels: channels,
+            configureNotifications: notifications,
             configureVoice: configureVoice,
             configureEvents: events,
             configureAttachments: attachments => attachments.StoragePath = Path.Combine(folder, "attachments"));

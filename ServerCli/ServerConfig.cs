@@ -6,6 +6,7 @@ using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using RaindropServer;
 using RaindropServer.Attachments;
+using RaindropServer.Notifications;
 using RaindropServer.Channels;
 using RaindropServer.Channels.Voice;
 using RaindropServer.Configuration;
@@ -67,6 +68,9 @@ public sealed record ServerConfig
 
     /// <summary>The owner's dashboard: its own port, who may reach it, and where its sign-in is kept.</summary>
     public DashboardConfig Dashboard { get; init; } = new();
+
+    /// <summary>Notifications: the push gateway phone pushes go through.</summary>
+    public NotificationConfig Notifications { get; init; } = new();
 
     /// <summary>The media servers this build can enable, besides none at all.</summary>
     private static readonly string[] KnownVoiceProviders = ["livekit"];
@@ -184,6 +188,7 @@ public sealed record ServerConfig
         ValidateRoles(report.Section("roles"));
         Apply(report, "attachments", ApplyTo, (AttachmentOptions options) => options.Validate(report.Section("attachments")));
         Apply(report, "dashboard", ApplyTo, (DashboardOptions options) => options.Validate(report.Section("dashboard")));
+        Apply(report, "notifications", ApplyTo, (NotificationOptions options) => options.Validate(report.Section("notifications")));
 
         ValidateVoice(report);
     }
@@ -457,6 +462,23 @@ public sealed record ServerConfig
         options.DefaultHistoryPageSize = Channels.DefaultHistoryPageSize;
         options.MaximumHistoryPageSize = Channels.MaximumHistoryPageSize;
         options.AllowPlaintextMessages = Channels.AllowPlaintextMessages;
+    }
+
+    /// <summary>Applies the configured push gateway to the options the server reads.</summary>
+    /// <exception cref="FormatException">The gateway is not an absolute address.</exception>
+    public void ApplyTo(NotificationOptions options)
+    {
+        var gateway = Notifications.PushGatewayUrl?.Trim();
+
+        if (string.IsNullOrEmpty(gateway))
+            options.PushGatewayUrl = null;
+        else if (Uri.TryCreate(gateway.EndsWith('/') ? gateway : gateway + "/", UriKind.Absolute, out var uri))
+            // A trailing slash, so the gateway's own paths are added to it rather than replacing its last part.
+            options.PushGatewayUrl = uri;
+        else
+            throw new FormatException($"pushGatewayUrl is '{gateway}', which is not an address.");
+
+        options.PushTimeout = TimeSpan.FromSeconds(Notifications.PushTimeoutSeconds);
     }
 
     /// <summary>Applies the configured attachment rules to the options the server reads.</summary>
@@ -778,7 +800,8 @@ public sealed record ServerConfig
         ["RAINDROP_DASHBOARD_ENABLED"] = "dashboard.enabled",
         ["RAINDROP_DASHBOARD_URL"] = "dashboard.url",
         ["RAINDROP_DASHBOARD_ALLOWED_NETWORKS"] = "dashboard.allowedNetworks",
-        ["RAINDROP_DASHBOARD_CREDENTIALS_PATH"] = "dashboard.credentialsPath"
+        ["RAINDROP_DASHBOARD_CREDENTIALS_PATH"] = "dashboard.credentialsPath",
+        ["RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL"] = "notifications.pushGatewayUrl"
     };
 
     private ServerConfig WithEnvironmentOverrides(ConfigurationReport report)
@@ -835,6 +858,10 @@ public sealed record ServerConfig
                     ? Dashboard.AllowedNetworks
                     : networks.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
                 CredentialsPath = Text("RAINDROP_DASHBOARD_CREDENTIALS_PATH", report) ?? Dashboard.CredentialsPath
+            },
+            Notifications = Notifications with
+            {
+                PushGatewayUrl = Text("RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL", report) ?? Notifications.PushGatewayUrl
             }
         };
     }
@@ -1092,6 +1119,13 @@ public sealed record LiveKitConfig(
 /// <param name="PendingUploadExpiryHours">How long an upload may wait to be sent in a message before it is thrown away.</param>
 /// <param name="MaximumPendingUploadsPerMember">How many uploads one member may have waiting to be sent.</param>
 /// <param name="Preview">Which types clients show inline rather than as a file to save.</param>
+/// <param name="PushGatewayUrl">
+/// The push gateway phone pushes go through, e.g. https://push.example.org. Left out, this server does
+/// not push: phones hear about messages only while the app is running.
+/// </param>
+/// <param name="PushTimeoutSeconds">How long one call to the gateway may take.</param>
+public sealed record NotificationConfig(string? PushGatewayUrl = null, double PushTimeoutSeconds = 10);
+
 public sealed record AttachmentConfig(
     bool Enabled = true,
     string StoragePath = "attachments",

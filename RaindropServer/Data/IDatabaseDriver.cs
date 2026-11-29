@@ -3,6 +3,7 @@ using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
 using RaindropServer.E2ee;
+using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using RaindropServer.Users;
 
@@ -108,6 +109,24 @@ public interface IDatabaseDriver
     /// </summary>
     IAttachmentStore CreateAttachmentStore(DatabaseOptions options) =>
         throw new NotSupportedException($"The '{Name}' database driver does not support attachments.");
+
+    /// <summary>
+    /// Creates the persistence for accounts' read markers. Same default as <see cref="CreateDeviceStore"/>.
+    /// </summary>
+    IReadMarkerStore CreateReadMarkerStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support read markers.");
+
+    /// <summary>
+    /// Creates the persistence for accounts' notification mutes. Same default as <see cref="CreateDeviceStore"/>.
+    /// </summary>
+    INotificationMuteStore CreateNotificationMuteStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support notification mutes.");
+
+    /// <summary>
+    /// Creates the persistence for devices' push targets. Same default as <see cref="CreateDeviceStore"/>.
+    /// </summary>
+    IPushTargetStore CreatePushTargetStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support push targets.");
 
     /// <summary>
     /// Creates any missing tables and indexes. Must be idempotent: it runs on every startup unless

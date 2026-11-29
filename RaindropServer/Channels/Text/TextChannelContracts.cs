@@ -78,7 +78,16 @@ public record SendEncryptedMessageRequest(Guid ChannelId, byte[] Message, IReadO
 /// How many messages to return. Left out, the server's default page size is used; more than the
 /// server's maximum is trimmed down to it.
 /// </param>
-public record MessageHistoryRequest(Guid ChannelId, string? Before = null, int? Limit = null);
+/// <param name="AroundMessageId">
+/// Read the page centred on this message instead, about half the limit on either side. Not with
+/// <paramref name="Before"/> or <paramref name="After"/>.
+/// </param>
+/// <param name="After">
+/// The <c>NewerCursor</c> from a previous page: read the page just after it, towards the present. Not
+/// with <paramref name="Before"/>.
+/// </param>
+public record MessageHistoryRequest(
+    Guid ChannelId, string? Before = null, int? Limit = null, Guid? AroundMessageId = null, string? After = null);
 
 /// <param name="MessageId">The message to delete.</param>
 public record DeleteMessageRequest(Guid MessageId);
@@ -96,4 +105,9 @@ public record DeleteMessageRequest(Guid MessageId);
 /// Pass this back as <see cref="MessageHistoryRequest.Before"/> for the page before this one. Null
 /// once the beginning of the channel has been reached.
 /// </param>
-public record MessageHistoryResponse(Guid ChannelId, IReadOnlyList<ChannelMessage> Messages, string? NextCursor);
+/// <param name="NewerCursor">
+/// Pass this back as <see cref="MessageHistoryRequest.After"/> for the page after this one. Only set for
+/// a page read around a message or after a cursor, and null once the newest message has been reached.
+/// </param>
+public record MessageHistoryResponse(
+    Guid ChannelId, IReadOnlyList<ChannelMessage> Messages, string? NextCursor, string? NewerCursor = null);

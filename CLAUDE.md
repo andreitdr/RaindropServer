@@ -36,7 +36,12 @@ They cover:
 - the whole server in memory, called through a real gRPC client (`GrpcTests.cs`, over ASP.NET Core's
   `TestServer`): who may call what, how a refusal arrives (status + `ErrorInfo.reason`), the event
   stream (ready first, pushed events, resubscribe, presence, `session_ended`, the heartbeat timeout,
-  plugin events), and streamed uploads/downloads (frames straddling chunks, resume, offsets)
+  plugin events, hidden streams), and streamed uploads/downloads (frames straddling chunks, resume,
+  offsets)
+- notifications (`NotificationTests.cs`): read markers and the floor, mutes, the push dispatcher's rules
+  and payload against a fake gateway, cleanup, and reading history around a message; plus the new
+  `StoreTests` cases for the three notification stores, `FindLatestAsync`, `ReadHistoryAfterAsync` and
+  microsecond message times on every database
 - the MLS envelope parser and device certificates, against real fixtures from the Rust core
   (`RaindropServer.Tests/Fixtures/*.hex`)
 - Ed25519 (RFC 8032 vectors) and the server identity key
@@ -141,8 +146,8 @@ that way. See [`docs/ci-and-releases.md`](docs/ci-and-releases.md).
 
 ## Architecture
 
-A solution of nine projects targeting `net10.0` (the ninth, `RaindropServer.Tests`, is the xUnit
-suite), built against the sibling RaindropProto checkout:
+A solution of eleven projects targeting `net10.0` (`RaindropServer.Tests` and `PushGateway.Tests` are the
+xUnit suites), built against the sibling RaindropProto checkout:
 
 - **RaindropServer** (`RaindropServer/`) — the library: hosts an ASP.NET Core app on a background
   thread and owns the domain layer (users, sessions, password hashing, the member roster and presence,
@@ -171,6 +176,14 @@ suite), built against the sibling RaindropProto checkout:
   assembly, under a strict CSP. Host metrics are per OS (`/proc`, Mach/`sysctl` and Win32 P/Invoke),
   container metrics read the cgroup. It also manages roles (`DashboardRoles`: list, edit permissions,
   create, delete, give and take away), each change written to its audit log. Idle unless `dashboard.enabled`.
+- **PushGateway** (`PushGateway/`) — a small, stateless ASP.NET Core service that the **app publisher**
+  runs, never a server owner ([`docs/push-gateway.md`](docs/push-gateway.md)). It holds the APNs `.p8`
+  key and the Firebase service account, which cannot be given to every owner. A phone registers its
+  platform token with it (`POST /v1/register`) and gets back a sealed gateway token, which servers
+  cannot read or forge; servers then send it AES-GCM-encrypted pushes (`POST /v1/push`), which it
+  forwards to APNs or FCM as opaque data without ever learning their contents. It stores nothing,
+  logs no token or payload, and rate limits per address and per device. It does not reference the
+  library. `PushGateway.Tests` hosts it in memory with fake APNs and FCM handlers.
 - **ServerCli** (`ServerCli/`) — the executable everyone runs. It reads `raindrop.json`, enables one
   database module, registers the domain (`AddRaindropServer`) and the gRPC transport
   (`AddRaindropGrpc`), starts the server, and hosts the owner's console. `ServerCli probe <url>` asks a
@@ -190,7 +203,7 @@ translates between that protocol and the library's own records.
 Full reference: [`docs/grpc-services.md`](docs/grpc-services.md). Every client call is gRPC (HTTP/2,
 TLS), package `raindrop.v1`, one service per domain: `ServerService`, `UserService`, `MemberService`,
 `RoleService`, `ChannelService`, `TextChannelService`, `VoiceService`, `DeviceService`,
-`DeliveryService`, `AttachmentService`, `EventService`. Each lives in
+`DeliveryService`, `AttachmentService`, `NotificationService`, `EventService`. Each lives in
 `RaindropServer.Grpc/Services/` and does three things: read the request (ids through `Wire.Id`), call
 the library service that owns the rule, map the record it returns (`Mapping/ToWire`). The library's
 contract records are not protobuf types and must stay that way.
@@ -374,11 +387,13 @@ is one place rather than a directory of many, so `MemberService` reads the user 
 
 **Presence is derived, never stored.** `PresenceStatus` is `Online` or `Offline`, and
 `StreamPresenceTracker` — the default `IPresenceTracker` — answers it from the event stream registry: a
-member is online exactly while they have an event stream open. The stream ends when its session does,
+member is online exactly while they have a *visible* event stream open (`IEventConnectionRegistry.VisibleUserIds()`;
+a stream opened hidden, for notifications, does not count — see **Events**). The stream ends when its session does,
 and when its heartbeats stop for `EventOptions.HeartbeatTimeout` (60 s), so a client that was killed
 rather than closed reads as offline about a minute later. Everybody is offline after a restart until
 their clients reconnect. `PresenceBroadcaster` (an `IEventStreamListener` and `ISessionListener`)
-publishes `member.presence` when a member's first stream opens or last one closes.
+publishes `member.presence` when a member's first visible stream opens or last one closes or is hidden.
+The owner dashboard still counts every connection.
 
 The enum is deliberately open-ended, and the thing that makes adding to it cheap is that nothing
 persists its numbers. It is **declared in the order a roster shows them** and sorted on that
@@ -388,7 +403,7 @@ wire carries is the protobuf enum `raindrop.v1.Presence` (next free number for a
 clients sort by their own copy of that order and a client too old to know a status reads
 `PRESENCE_UNSPECIFIED`, which it shows as offline.
 
-`IEventConnectionRegistry.ConnectedUserIds()` answers for the whole roster at once, so a roster costs
+`IEventConnectionRegistry.VisibleUserIds()` answers for the whole roster at once, so a roster costs
 one call however many members it has.
 
 The roster is unpaged, and `IUserStore.ListByStatusAsync` is what it reads. A list sorted by presence
@@ -397,7 +412,7 @@ need paging needs presence to live somewhere queryable first.
 
 One naming trap worth knowing: a member's `presence` is not their `state`. `state` (`active`,
 `left_preserved`, `erased`) is the membership lifecycle from `Users/`; `presence` is whether they are
-around — listening on an event stream. Members who have left do not appear in the roster at all.
+around — listening on a visible event stream. Members who have left do not appear in the roster at all.
 
 ### Roles and permissions
 
@@ -563,6 +578,11 @@ History is paged backwards, newest page first, through an opaque cursor. The cur
 timestamp and the id breaks the tie — so a page boundary always falls between two specific rows and
 paging can neither repeat nor skip a message. Each page arrives in chronological order, the way it is
 rendered; `next_cursor` leads further into the past and is absent at the beginning of the channel.
+`around_message_id` and `after` (capability `history.around.v1`) read a page centred on a message, or
+forwards from a cursor, and a page then also carries `newer_cursor` (`TextChannelService.ReadAroundAsync`
+over `ITextMessageStore.ReadHistoryAfterAsync`). Message times are cut to the microsecond when accepted
+(`TextChannelService.UtcNow`), the finest every database keeps, so a time reads back exactly as its
+event sent it — which markers and cursors depend on.
 
 #### Permissions
 
@@ -644,13 +664,50 @@ names exactly the granted sources, `UpdateParticipant` when that changes mid-cal
   through `VoiceWorkQueue`, because event handlers run inside the publish and session listeners inside
   the request. Deleting a voice channel ends its call best-effort — a LiveKit outage must not block it.
 
+### Notifications
+
+`RaindropServer/Notifications/` keeps, per account and per server (servers are independent, and the
+server needs mutes to skip pushes), read markers, mutes and push targets, so every device of an account
+agrees on what is unread. Full reference: [`docs/notifications.md`](docs/notifications.md). Capability
+`notifications.v1` (`ServerIdentity.NotificationsCapability`; `ServerCli` advertises it and
+`history.around.v1`, `HistoryAroundCapability`). **Notifications never carry message text** — messages
+are end-to-end encrypted, and that is a product decision.
+
+- `NotificationService` (rules) behind `NotificationGrpcService`. A marker is a `MessagePosition`
+  `(sent_at, message_id)` in the timeline's order, and **only moves forward**. Each account has a floor,
+  a marker with `channel_id` `Guid.Empty`, set at registration by `ReadFloorOnRegistration` or lazily
+  the first time an older account asks; a channel without a marker of its own is read up to the floor.
+  Sending a message advances the author's marker. `MarkServerRead` moves every visible text channel.
+  `SetMute` takes a channel or the server (`NotificationScope.Server`, `Guid.Empty`) and an optional
+  `until`. Changes go to the account's own streams only: `notifications.read_markers` and
+  `notifications.mute`.
+- `RegisterPushTarget` needs a device-bound session and `notifications.pushGatewayUrl`.
+  `PushDispatcher` is an `IServerEventHandler<ChannelMessage>` that queues and a `BackgroundService`
+  that sends: to devices with no open event stream (`HasDeviceConnection`), whose account can see the
+  channel, did not write the message, and has muted neither channel nor server. The payload is the
+  proto3 JSON of `PushPayload` under AES-256-GCM with the device's `payload_key`
+  (`nonce ‖ ciphertext ‖ tag`); the collapse id is an HMAC of the channel under that key. Reading a
+  channel up to its newest message from others queues a `clear` push to the account's other devices.
+  `HttpPushGateway` posts to `{gateway}/v1/push`; 410 deletes the target. The queue is bounded and
+  lossy by design.
+- `NotificationCleanup` deletes state when a channel is deleted, a member leaves, a device is revoked
+  or an identity is reset.
+- Stores: `IReadMarkerStore`, `INotificationMuteStore`, `IPushTargetStore`; tables
+  `raindrop_read_markers`, `raindrop_notification_mutes`, `raindrop_push_targets`.
+- Wiring: `AddRaindropNotifications(configure?)`, called by `AddRaindropServer` through its
+  `configureNotifications` parameter.
+
 ### Events (push)
 
 `RaindropServer/Events/` pushes every change to the clients allowed to see it, over the bidirectional
 gRPC stream `EventService.Connect` — same `authorization` metadata as every call. Full reference:
 [`docs/events.md`](docs/events.md). The server sends `ready` first (with the heartbeat interval), then a
-`ServerEvent` per change, a typed `oneof`; the client sends `Heartbeat` every 20 s and `Resubscribe`
-to get a fresh `ready` without reconnecting. Everything else a client does stays a unary call.
+`ServerEvent` per change, a typed `oneof`; the client sends `Heartbeat` every 20 s, `Resubscribe`
+to get a fresh `ready` without reconnecting, and `SetPresence{visible}`. A stream opened with the header
+`raindrop-presence: hidden` does not make its member online (a client following every server for
+notifications opens these): `IEventConnection.Visible`, `IEventConnectionRegistry.VisibleUserIds()`
+and `VisibilityChanged`, and `HasDeviceConnection` for pushes. The events `notifications.read_markers`
+and `notifications.mute` reach only the member's own streams. Everything else a client does stays a unary call.
 
 **Events are notifications, not a source of truth.** Each carries the full current state of what it
 is about, so a client merges by id; nothing is replayed, and a client that reconnects waits for
@@ -665,7 +722,7 @@ strings inside the server, plugins prefix theirs), `IEventConnection` + `IEventC
 implementation; `ProtobufEventEncoder` maps each built-in name to its `oneof` case and carries a
 plugin's protobuf payload as `PluginEvent`), `IServerEventHandler<T>` (in-process subscribers,
 registered with `AddServerEventHandler<T, THandler>`), `IEventStreamListener` (told when a member's
-first stream opens or last one closes — presence), `Users/ISessionListener` (told when a member's
+first visible stream opens or last one closes or is hidden — presence), `Users/ISessionListener` (told when a member's
 sessions change), and `Channels/Text/IMessageDeletionListener` (told *before* message text is destroyed
 — not an event, and fail-closed), the voice seams in **Voice** above, and for files `IAttachmentStorage`
 (where ciphertext is kept; a local folder by default), `IAttachmentPolicy` (enumerable: every policy
@@ -683,7 +740,7 @@ clients exactly like a call's.
 
 `IDatabaseDriver` is the whole contract: a name, a store per kind of data (`IUserStore`,
 `IChannelStore`, `IRoleStore`, `ITextMessageStore`, `IDeletedMessageStore`, `IVoiceMuteStore`,
-`IAttachmentStore`, and `IDeviceStore`/`IKeyBackupStore`, whose factories have refusing default implementations so older
+`IAttachmentStore`, `IReadMarkerStore`, `INotificationMuteStore`, `IPushTargetStore`, and `IDeviceStore`/`IKeyBackupStore`, whose factories have refusing default implementations so older
 drivers still load), idempotent schema DDL (`EnsureSchemaAsync`), and its dev-only counterpart
 `ResetSchemaAsync` (drops every table, refuses by default so an older driver still loads) — see
 **Configuration** below for `database.wipeOnStartup`. Drivers
@@ -702,6 +759,10 @@ columns, because the three databases disagree on GUID typing and byte order.
 Byte-array parameters go through `RelationalStore.AddBytes`, which types them as binary even when null:
 SQL Server rejects an untyped null for a `varbinary` column, where SQLite and PostgreSQL shrug.
 
+`ITextMessageStore` has two default methods that refuse, like the factories: `ReadHistoryAfterAsync`
+(history forward from a cursor) and `FindLatestAsync` (the newest undeleted message, optionally leaving
+out one author's — what unread is measured against).
+
 The one statement that could not stay in that common subset is the row limit message history needs:
 SQLite and PostgreSQL take `LIMIT`, SQL Server wants `OFFSET … FETCH`. So it is asked of the driver
 through `ApplyRowLimit`, which SQL Server overrides and the others inherit.
@@ -719,7 +780,8 @@ authenticator code), and the delivery service's
 `raindrop_mls_groups`, `raindrop_mls_commits`, `raindrop_mls_commit_devices`, `raindrop_mls_key_packages`,
 `raindrop_mls_welcomes`, `raindrop_mls_group_resets`, `raindrop_mls_group_bans`,
 `raindrop_encrypted_messages` and `raindrop_message_reports`, and `raindrop_attachments` (records of
-encrypted files; the bytes live in `IAttachmentStorage`) — everything after the first five added as new
+encrypted files; the bytes live in `IAttachmentStorage`), and for notifications `raindrop_read_markers`,
+`raindrop_notification_mutes` and `raindrop_push_targets` — everything after the first five added as new
 tables, so existing databases gain them without an `ALTER`.
 
 `EnsureSchemaAsync` **only creates what is missing** — there is no migration mechanism, so adding a
@@ -741,8 +803,9 @@ consistent. So deleting a role deletes its assignments explicitly.
 ### Wiring
 
 - `AddRaindropServer(configureUsers?, configureChannels?, configureRoles?, configureEvents?,
-  configureVoice?, configureAttachments?)` registers the domain: events, the user subsystem, roles,
-  attachments, channels and every kind of channel this server can host, voice, and E2EE. No transport.
+  configureVoice?, configureAttachments?, configureE2ee?, configureNotifications?)` registers the
+  domain: events, the user subsystem, roles, attachments, channels and every kind of channel this server
+  can host, voice, E2EE, and notifications. No transport.
 - `AddRaindropGrpc()` (in `RaindropServer.Grpc`) serves it: `AddGrpc` with `RaindropInterceptor` and the
   message limits, the `ProtobufEventEncoder`, and the route contributor mapping every service. Call it
   after `AddRaindropServer`.
@@ -764,6 +827,9 @@ consistent. So deleting a role deletes its assignments explicitly.
   store, the background worker and `VoiceSignalRoutes`. `AddRaindropLiveKit(configure)` (in
   `RaindropServer.Voice.LiveKit`) registers the LiveKit transport and relay, and must run **before**
   `AddRaindropServer`, since the voice subsystem only fills in a transport when none is registered.
+- `AddRaindropNotifications(configure?)` registers `NotificationService`, `PushDispatcher` (handler and
+  hosted service, one object), the default `IPushGateway` (`HttpPushGateway`; register another first to
+  replace it), `NotificationCleanup` and `ReadFloorOnRegistration`.
 - `AddRaindropDatabase(options)` enables exactly one driver by name and registers its stores.
   Nothing is persisted until it is called.
 - `InitializeRaindropDatabaseAsync()` creates missing tables **and seeds the two built-in roles**;
@@ -781,7 +847,8 @@ Every service, RPC and message is in `../RaindropProto/raindrop/v1/`; the per-do
 tables and rules: [users](docs/users.md#user-api), [members](docs/members.md#member-api),
 [roles](docs/roles-and-permissions.md#role-api), [channels](docs/channels.md#channel-api),
 [messages](docs/messages.md#message-api), [voice](docs/voice.md#voice-api), [E2EE](docs/e2ee.md#api),
-[attachments](docs/attachments.md#attachment-api), [events](docs/events.md). Every error reason is in
+[attachments](docs/attachments.md#attachment-api), [notifications](docs/notifications.md#notification-api),
+[events](docs/events.md). Every error reason is in
 `../RaindropProto/docs/errors.md`.
 
 Login deliberately answers `invalid_credentials` for an unknown UUID as well as a wrong password, so
@@ -797,13 +864,13 @@ the caller may not see is `channel_not_found`, never forbidden. Uploads need `se
 
 `ServerCli/raindrop.json` is copied next to the executable and read at startup; its sections are
 `urls`, `tls`, `database`, `users`, `channels` (message length and history page sizes), `roles`,
-`voice`, `attachments` and `dashboard`; environment variables override it, which is how the container is configured: `RAINDROP_URLS`,
+`voice`, `attachments`, `notifications` and `dashboard`; environment variables override it, which is how the container is configured: `RAINDROP_URLS`,
 `RAINDROP_DB_PROVIDER`, `RAINDROP_DB_CONNECTION_STRING`, `RAINDROP_DEV_WIPE_DATABASE`,
 `RAINDROP_TLS_ENABLED` (only `true` is accepted),
 `RAINDROP_TLS_CERTIFICATE_PATH`, `RAINDROP_TLS_CERTIFICATE_PASSWORD`, `RAINDROP_TLS_IDENTITY_KEY_PATH`,
 `RAINDROP_VOICE_PROVIDER`, `RAINDROP_VOICE_STARTUP_CHECK`, `RAINDROP_LIVEKIT_API_URL`, `RAINDROP_LIVEKIT_API_KEY`,
 `RAINDROP_LIVEKIT_API_SECRET`, `RAINDROP_LIVEKIT_ALLOW_WEAK_SECRET`, `RAINDROP_ATTACHMENTS_ENABLED`,
-`RAINDROP_ATTACHMENTS_PATH`, `RAINDROP_ATTACHMENTS_MAX_MB`, `RAINDROP_DASHBOARD_ENABLED`,
+`RAINDROP_ATTACHMENTS_PATH`, `RAINDROP_ATTACHMENTS_MAX_MB`, `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL`, `RAINDROP_DASHBOARD_ENABLED`,
 `RAINDROP_DASHBOARD_URL`, `RAINDROP_DASHBOARD_ALLOWED_NETWORKS` (comma-separated CIDRs),
 `RAINDROP_DASHBOARD_CREDENTIALS_PATH`.
 
@@ -816,6 +883,10 @@ defaults to programs such as `exe`), `allowFilesWithoutExtension`, `maximumFiles
 inline, `autoLoadMaximumMegabytes`). `AttachmentOptions.Validate` reports malformed extensions (`.png`,
 `PNG`), an extension both allowed and blocked, a size override or preview for a type never accepted,
 and limits that contradict each other. See `docs/configuration.md#attachments`.
+
+The `notifications` section is `pushGatewayUrl` (the [push gateway](docs/push-gateway.md) phone pushes
+go through; null means no pushes, and it must be https unless loopback) and `pushTimeoutSeconds` (10).
+The queue size and retry count are on `NotificationOptions` only. See `docs/configuration.md#notifications`.
 
 `database.wipeOnStartup` (`RAINDROP_DEV_WIPE_DATABASE`) is **development only**: when set, every
 Raindrop table is dropped (`IDatabaseDriver.ResetSchemaAsync`, implemented once generically in

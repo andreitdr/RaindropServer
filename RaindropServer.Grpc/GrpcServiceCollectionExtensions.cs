@@ -54,6 +54,7 @@ public static class GrpcServiceCollectionExtensions
             app.MapGrpcService<DeliveryGrpcService>();
             app.MapGrpcService<AttachmentGrpcService>();
             app.MapGrpcService<EventGrpcService>();
+            app.MapGrpcService<NotificationGrpcService>();
         }
     }
 }

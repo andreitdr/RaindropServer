@@ -25,8 +25,16 @@ public sealed class GrpcEventConnection : IEventConnection
     private int _closeRequested;
     private EventCloseReason _closeReason = EventCloseReason.Normal;
 
-    public GrpcEventConnection(UserSession session, IEventEncoder encoder, EventOptions options)
+    /// <summary>
+    /// The request header that opens a stream hidden from presence: <c>raindrop-presence: hidden</c>.
+    /// </summary>
+    public const string PresenceHeader = "raindrop-presence";
+
+    private volatile bool _visible;
+
+    public GrpcEventConnection(UserSession session, IEventEncoder encoder, EventOptions options, bool visible = true)
     {
+        _visible = visible;
         Session = session;
         Encoder = encoder;
         _options = options;
@@ -45,6 +53,9 @@ public sealed class GrpcEventConnection : IEventConnection
 
     /// <inheritdoc />
     public IEventEncoder Encoder { get; }
+
+    /// <inheritdoc />
+    public bool Visible => _visible;
 
     /// <inheritdoc />
     public void Deliver(object frame)
@@ -117,8 +128,9 @@ public sealed class GrpcEventConnection : IEventConnection
     }
 
     /// <summary>
-    /// Reads the client's half: heartbeats keep the stream alive, a resubscribe asks for a fresh ready,
-    /// and anything else is a client bug. The client finishing its half ends the stream normally.
+    /// Reads the client's half: heartbeats keep the stream alive, a resubscribe asks for a fresh ready, a
+    /// presence frame shows or hides the stream from presence, and anything else is a client bug. The
+    /// client finishing its half ends the stream normally.
     /// </summary>
     private async Task ReceiveAsync(
         IAsyncStreamReader<Proto.ConnectRequest> requests, IEventConnectionRegistry registry, CancellationToken aborted)
@@ -136,6 +148,15 @@ public sealed class GrpcEventConnection : IEventConnection
                     case Proto.ConnectRequest.FrameOneofCase.Resubscribe:
                         Interlocked.Exchange(ref _lastHeartbeat, Stopwatch.GetTimestamp());
                         registry.Resubscribe(this);
+                        break;
+
+                    case Proto.ConnectRequest.FrameOneofCase.SetPresence:
+                        Interlocked.Exchange(ref _lastHeartbeat, Stopwatch.GetTimestamp());
+                        if (_visible != requests.Current.SetPresence.Visible)
+                        {
+                            _visible = requests.Current.SetPresence.Visible;
+                            registry.VisibilityChanged(this);
+                        }
                         break;
 
                     default:
@@ -186,7 +207,7 @@ public sealed class GrpcEventConnection : IEventConnection
         EventCloseReason.ConnectionLost => RaindropInterceptor.ToRpcException(
             StatusCode.Unavailable, "connection_lost", "No heartbeat arrived in time; reconnect."),
         EventCloseReason.ProtocolViolation => RaindropInterceptor.ToRpcException(
-            StatusCode.InvalidArgument, "invalid_frame", "This stream accepts only heartbeats and resubscribes."),
+            StatusCode.InvalidArgument, "invalid_frame", "This stream accepts only heartbeats, resubscribes and presence frames."),
         _ => null
     };
 }

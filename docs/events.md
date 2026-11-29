@@ -38,6 +38,9 @@ authorization: Bearer <token>
 |---|---|
 | `Heartbeat` | "still here". Send one every `ready.heartbeat_interval` (20 s by default). |
 | `Resubscribe` | Asks for a fresh `ready` on the same stream, e.g. after the app was suspended, so the client re-reads without reconnecting. It also counts as a heartbeat. |
+| `SetPresence` | `visible`: whether this stream makes the member online. See [Hidden streams](#hidden-streams). It also counts as a heartbeat. |
+
+A request header, `raindrop-presence: hidden`, opens the stream hidden from the start.
 
 A frame with neither case set is a client bug, and ends the stream with `invalid_frame`. Ordinary
 actions (sending a message, committing, joining a call) are **not** sent here. They stay unary calls,
@@ -84,6 +87,8 @@ which is how a plugin adds its own. `ProtobufEventEncoder` maps each built-in na
 | `group_reconcile` (`e2ee.group.reconcile`) | `GroupReconcileEvent`: compare the group with its roster | members allowed in the channel's group |
 | `group_reset` (`e2ee.group.reset`) | `GroupResetEvent`: the channel's group started a new generation; drop the old one and join this one. See [E2EE](e2ee.md#recovering-a-broken-group) | members allowed in the channel's group |
 | `key_packages_low` (`e2ee.keypackages.low`) | `KeyPackagesLowEvent` | the device's owner |
+| `read_markers_updated` (`notifications.read_markers`) | `ReadMarkersEvent`: one or more of the member's read markers moved. See [Notifications](notifications.md) | the member's own streams, nobody else |
+| `mute_updated` (`notifications.mute`) | `MuteEvent`: the member's mute on a channel or the server was set or cleared | the member's own streams, nobody else |
 | `plugin` (any other name) | `PluginEvent`: the plugin's type name and its own protobuf message as `data` | whoever the plugin's audience says |
 
 Things worth knowing:
@@ -125,12 +130,22 @@ new token back. So that client's own stream ends `session_ended` too, and reopen
 
 ## Heartbeats, sessions and presence
 
-- **Heartbeats make presence honest.** A member is online exactly while they have a stream open
-  (`StreamPresenceTracker`, see [Members](members.md)). A stream whose client stops heartbeating, for
+- **Heartbeats make presence honest.** A member is online exactly while they have a *visible* stream
+  open (`StreamPresenceTracker`, see [Members](members.md)). A stream whose client stops heartbeating, for
   example a laptop closed or an app killed, is ended as `connection_lost` once `HeartbeatTimeout`
   passes (60 s by default). The member then reads as offline about a minute later, instead of when
   their session finally lapses. The registry tells every `IEventStreamListener` when a member's first
-  stream opens and when their last one closes, and `PresenceBroadcaster` announces it.
+  stream opens and when their last visible one closes or is hidden, and `PresenceBroadcaster` announces it.
+- <a id="hidden-streams"></a>**Hidden streams.** A client that notifies keeps a stream open to every
+  server it is signed in to, not only the one on screen. Those streams are opened hidden
+  (`raindrop-presence: hidden`) and count for nothing in presence; the client sends
+  `SetPresence{visible: true}` on the server the person is looking at, and `false` when they leave
+  it. `IEventConnection.Visible` says which a connection is, `GrpcEventConnection` flips it, and tells
+  the registry through `IEventConnectionRegistry.VisibilityChanged`, which `EventHub` turns into the
+  same online/offline change a stream opening or closing makes. A hidden stream still receives every
+  event and still keeps its session alive. It also still stops a push: a device with any stream open
+  (`HasDeviceConnection`) hears about messages itself. The [owner dashboard](dashboard.md) counts
+  every connection, hidden or not.
 - **An open stream keeps its session alive.** Sessions lapse after `SessionIdleTimeout` without a call.
   A client with a stream open is plainly still there, so the registry renews each open connection's
   session every `SessionRenewalInterval` (5 minutes, capped at half the idle timeout). Because dead
@@ -161,7 +176,7 @@ SDK will expose. Each is a separate DI registration, all `TryAdd*`, so registeri
 | [`IEventConnection`](../RaindropServer/Events/IEventConnection.cs) | one listening client, whatever carries it | `GrpcEventConnection` | add a transport, such as a push gateway, without touching publishers |
 | [`IEventEncoder`](../RaindropServer/Events/IEventConnection.cs) | turns an event into a transport's frame; connections sharing an encoder share each frame | `ProtobufEventEncoder` | encode for your own transport |
 | [`IServerEventHandler<T>`](../RaindropServer/Events/IServerEventHandler.cs) | server code reacting to events | none | react in-process: a bot, an audit log, a webhook relay |
-| [`IEventStreamListener`](../RaindropServer/Events/IEventConnection.cs) | told when a member's first stream opens or last one closes | `PresenceBroadcaster` | anything else that follows who is listening |
+| [`IEventStreamListener`](../RaindropServer/Events/IEventConnection.cs) | told when a member's first visible stream opens or last one closes or is hidden | `PresenceBroadcaster` | anything else that follows who is listening |
 | [`EventAudience`](../RaindropServer/Events/IEventPublisher.cs) | who may hear one event | everyone | `ChannelService.AudienceFor(channel)`, `EventAudiences.Only(...)`, or your own |
 | [`ISessionListener`](../RaindropServer/Users/ISessionListener.cs) | told when a member's sessions change | `EventHub`, `PresenceBroadcaster` | anything else that follows logins |
 | [`IMessageDeletionListener`](../RaindropServer/Channels/Text/IMessageDeletionListener.cs) | told, *before* the text is destroyed, that a message or a whole channel's messages are being deleted | `ArchivingMessageDeletionListener` | forward or preserve deleted messages elsewhere. Not an event: it runs before the delete, and a listener that throws **stops** it. See [Messages](messages.md#the-deleted-message-archive) |
@@ -249,4 +264,5 @@ because a Raindrop server is a single process.
 - [Voice](voice.md): what `voice_state` / `voice_left` describe, and the in-process handlers
   (`VoicePermissionWatcher`) voice itself registers.
 - [Members](members.md): how presence is derived and announced.
+- [Notifications](notifications.md): the two events above, and the pushes sent to devices with no stream.
 - [gRPC services & DI wiring](grpc-services.md#addraindropeventsconfigure): `AddRaindropEvents`.

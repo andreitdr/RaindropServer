@@ -3,8 +3,9 @@ using RaindropServer.Events;
 namespace RaindropServer.Members;
 
 /// <summary>
-/// The default <see cref="IPresenceTracker"/>: a member is online exactly when they have an event
-/// stream open.
+/// The default <see cref="IPresenceTracker"/>: a member is online exactly when they have a visible
+/// event stream open. A hidden one — a client following the server in the background for
+/// notifications — keeps them offline.
 /// </summary>
 /// <remarks>
 /// A signed-in client keeps one stream open per server and heartbeats on it, and the stream is closed
@@ -23,7 +24,7 @@ public sealed class StreamPresenceTracker : IPresenceTracker
     public Task<IReadOnlyDictionary<Guid, PresenceStatus>> GetAsync(
         IReadOnlyCollection<Guid> userIds, CancellationToken cancellationToken)
     {
-        var online = _connections.ConnectedUserIds();
+        var online = _connections.VisibleUserIds();
 
         IReadOnlyDictionary<Guid, PresenceStatus> statuses = userIds.ToDictionary(
             id => id,

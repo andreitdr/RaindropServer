@@ -170,6 +170,69 @@ internal sealed class RelationalTextMessageStore : RelationalStore, ITextMessage
         }, read, cancellationToken);
     }
 
+    /// <summary>"Strictly newer than the cursor", the mirror of <see cref="BeforeCursor"/>.</summary>
+    private const string AfterCursor =
+        "AND (sent_at > @after_at OR (sent_at = @after_at AND message_id > @after_id))";
+
+    public async Task<IReadOnlyList<TextMessageRecord>> ReadHistoryAfterAsync(
+        Guid channelId, MessageCursor after, int limit, CancellationToken cancellationToken)
+    {
+        var plaintext = await ReadForwardAsync(SelectSql, Read, channelId, after, limit, cancellationToken);
+        var encrypted = await ReadForwardAsync(EncryptedSelectSql, ReadEncrypted, channelId, after, limit, cancellationToken);
+
+        return plaintext.Concat(encrypted)
+            .OrderBy(m => m.SentAtUtc)
+            .ThenBy(m => m.MessageId.ToString(), StringComparer.Ordinal)
+            .Take(limit)
+            .ToList();
+    }
+
+    private Task<IReadOnlyList<TextMessageRecord>> ReadForwardAsync(
+        string selectSql, Func<DbDataReader, TextMessageRecord> read,
+        Guid channelId, MessageCursor after, int limit, CancellationToken cancellationToken) =>
+        ReadManyAsync(
+            Driver.ApplyRowLimit(
+                $"{selectSql} WHERE channel_id = @channel_id {AfterCursor} ORDER BY sent_at ASC, message_id ASC", "@limit"),
+            command =>
+            {
+                AddValue(command, "@channel_id", channelId.ToString());
+                AddTimestamp(command, "@after_at", after.SentAtUtc);
+                AddValue(command, "@after_id", after.MessageId.ToString());
+                AddValue(command, "@limit", limit);
+            }, read, cancellationToken);
+
+    public async Task<TextMessageRecord?> FindLatestAsync(
+        Guid channelId, Guid? excludingAuthor, CancellationToken cancellationToken)
+    {
+        var plaintext = await LatestAsync(SelectSql, Read, channelId, excludingAuthor, cancellationToken);
+        var encrypted = await LatestAsync(EncryptedSelectSql, ReadEncrypted, channelId, excludingAuthor, cancellationToken);
+
+        return new[] { plaintext, encrypted }
+            .OfType<TextMessageRecord>()
+            .OrderByDescending(m => m.SentAtUtc)
+            .ThenByDescending(m => m.MessageId.ToString(), StringComparer.Ordinal)
+            .FirstOrDefault();
+    }
+
+    private async Task<TextMessageRecord?> LatestAsync(
+        string selectSql, Func<DbDataReader, TextMessageRecord> read,
+        Guid channelId, Guid? excludingAuthor, CancellationToken cancellationToken)
+    {
+        var author = excludingAuthor is null ? "" : "AND author_id <> @author_id ";
+        var rows = await ReadManyAsync(
+            Driver.ApplyRowLimit(
+                $"{selectSql} WHERE channel_id = @channel_id AND deleted_at IS NULL {author}{HistoryOrder}", "@limit"),
+            command =>
+            {
+                AddValue(command, "@channel_id", channelId.ToString());
+                if (excludingAuthor is { } id)
+                    AddValue(command, "@author_id", id.ToString());
+                AddValue(command, "@limit", 1);
+            }, read, cancellationToken);
+
+        return rows.Count > 0 ? rows[0] : null;
+    }
+
     public async Task DeleteChannelMessagesAsync(Guid channelId, CancellationToken cancellationToken)
     {
         foreach (var table in new[] { Table, EncryptedTable })

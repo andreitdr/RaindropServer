@@ -30,6 +30,13 @@ public interface IEventConnection
     /// </summary>
     IEventEncoder Encoder { get; }
 
+    /// <summary>
+    /// Whether this connection makes its member online. A client following a server in the background,
+    /// for notifications, opens a hidden one; a transport that has no such idea leaves every connection
+    /// visible. Tell the registry when it changes (<see cref="IEventConnectionRegistry.VisibilityChanged"/>).
+    /// </summary>
+    bool Visible => true;
+
     /// <summary>Queues one frame <see cref="Encoder"/> produced. Must not block.</summary>
     void Deliver(object frame);
 
@@ -79,11 +86,32 @@ public interface IEventConnectionRegistry
 
     /// <summary>The members with at least one connection open right now.</summary>
     IReadOnlySet<Guid> ConnectedUserIds();
+
+    /// <summary>
+    /// The members with at least one <see cref="IEventConnection.Visible"/> connection open right now —
+    /// who is online. A registry that knows no hidden connections answers <see cref="ConnectedUserIds"/>.
+    /// </summary>
+    IReadOnlySet<Guid> VisibleUserIds() => ConnectedUserIds();
+
+    /// <summary>
+    /// Whether one of the member's connections belongs to a session bound to that device — a device that
+    /// will hear about a message itself, and needs no push. False when the registry cannot tell.
+    /// </summary>
+    bool HasDeviceConnection(Guid userId, Guid deviceId) => false;
+
+    /// <summary>
+    /// A registered connection became visible or hidden. The registry tells
+    /// <see cref="IEventStreamListener"/>s when that changes whether its member is online.
+    /// </summary>
+    void VisibilityChanged(IEventConnection connection)
+    {
+    }
 }
 
 /// <summary>
-/// Told when a member's first event connection opens or their last one closes — the moment they start
-/// or stop listening anywhere. Register with <c>TryAddEnumerable</c>; presence is what uses it.
+/// Told when a member's first visible event connection opens or their last one closes or is hidden —
+/// the moment they come online or go offline. Register with <c>TryAddEnumerable</c>; presence is what
+/// uses it.
 /// </summary>
 public interface IEventStreamListener
 {

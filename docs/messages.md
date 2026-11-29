@@ -160,6 +160,29 @@ paging can neither repeat nor skip a message.
 Each page itself arrives in **chronological order** (the order it should be rendered in);
 `next_cursor` leads further into the past, and is absent at the beginning of the channel.
 
+**Message times are cut to the microsecond** when the message is accepted, the finest a time survives
+in every supported database (PostgreSQL keeps no more). So a message's `sent_at` reads back from SQLite,
+PostgreSQL and SQL Server exactly as its `message.created` event sent it. Cursors and
+[read markers](notifications.md) are compared against both, and would disagree otherwise.
+
+### Reading around a message, and forwards
+
+A client that opens a message older than the newest page (a notification, say) needs the messages
+around it, and then a way back to the present. Two more request fields, advertised by the capability
+`history.around.v1`, do that:
+
+- `around_message_id` returns a page centred on that message, the message included: about half the page
+  before it and half after. It answers `message_not_found` for a message that is not in this channel.
+- `after` is a cursor, and returns the page of messages after it. The page before the cursor's message
+  always exists, so `next_cursor` is always present then.
+
+A page read either way still arrives in chronological order, and carries `next_cursor` for the past
+and, new, `newer_cursor` for the present, which is the last message's cursor and is absent once the
+newest message is in the page. Pass `newer_cursor` back as `after` until it is absent. The three ways
+to read (`before`, `around_message_id`, `after`) are exclusive: asking for two at once is
+`invalid_payload`. The reading is `TextChannelService.ReadAroundAsync`, over
+`ITextMessageStore.ReadHistoryAfterAsync`.
+
 ## Message API
 
 All authenticated. `raindrop.v1.TextChannelService`:
@@ -168,7 +191,7 @@ All authenticated. `raindrop.v1.TextChannelService`:
 |---|---|
 | `SendEncryptedMessage` | Post an end-to-end encrypted message (`channel_id`, `message`, `attachment_ids`) — needs `SendMessages` and a bound session, and `AttachFiles` to carry files |
 | `SendMessage` | Post a plaintext message — refused with `encryption_required` unless `allowPlaintextMessages` |
-| `GetHistory` | One page of history, newest page first; follow `next_cursor` |
+| `GetHistory` | One page of history, newest page first; follow `next_cursor`. `around_message_id` or `after` read around a message or forwards instead |
 | `DeleteMessage` | Delete a message: your own always, anyone else's with `ManageMessages` |
 | `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, and `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one |
 | `ListReports` | A channel's reports, newest first — needs `ManageMessages` there |
@@ -186,11 +209,11 @@ Defined in
 - `SendEncryptedMessageRequest(ChannelId, Message, AttachmentIds?)` — `Message` is the MLS ciphertext;
   `AttachmentIds` the finished uploads it carries (see [Attachments](attachments.md)).
 - `SendMessageRequest(ChannelId, Content)`
-- `MessageHistoryRequest(ChannelId, Before?, Limit?)` — `Before` is the previous page's `NextCursor`,
-  or omitted for the newest messages; `Limit` defaults to the server's configured page size and is
+- `MessageHistoryRequest(ChannelId, Before?, Limit?, AroundMessageId?, After?)` — `Before` is the
+  previous page's `NextCursor`, or omitted for the newest messages; `After` is a `NewerCursor`; `Limit` defaults to the server's configured page size and is
   capped at its configured maximum (see [Configuration](configuration.md#channels)).
 - `DeleteMessageRequest(MessageId)`
-- `MessageHistoryResponse(ChannelId, Messages, NextCursor?)`
+- `MessageHistoryResponse(ChannelId, Messages, NextCursor?, NewerCursor?)`
 
 ### Error codes
 
@@ -206,6 +229,7 @@ be refused with the [attachment error codes](attachments.md#api) (`attachments_d
 
 - [Channels](channels.md) — the container messages live in, and where `IChannelModule` deletes them.
 - [Database modules](database-modules.md) — the `raindrop_deleted_messages` table.
+- [Notifications](notifications.md) — unread state, which compares read markers with these message positions.
 - [Events](events.md) — `message.created` and `message.deleted` (the tombstone) are pushed to every
   member who can see the channel, so a connected client need not poll history.
 - The client's [messages & chat doc](../../RaindropClient/docs/messages-chat.md) — following the event

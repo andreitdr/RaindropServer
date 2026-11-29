@@ -46,7 +46,19 @@ public sealed class TextChannelService
         _time = time ?? TimeProvider.System;
     }
 
-    private DateTime UtcNow => _time.GetUtcNow().UtcDateTime;
+    /// <summary>
+    /// Now, to the microsecond: the finest a timestamp survives in every supported database (PostgreSQL
+    /// keeps no more), so a message's time reads back from the store exactly as it went out in its
+    /// event — which read markers and cursors, compared against both, depend on.
+    /// </summary>
+    private DateTime UtcNow
+    {
+        get
+        {
+            var now = _time.GetUtcNow().UtcDateTime;
+            return new DateTime(now.Ticks - now.Ticks % (TimeSpan.TicksPerMillisecond / 1000), DateTimeKind.Utc);
+        }
+    }
 
     /// <summary>Posts a message to a text channel on behalf of the caller.</summary>
     public async Task<ChannelMessage> SendAsync(
@@ -161,6 +173,10 @@ public sealed class TextChannelService
         UserSession session, MessageHistoryRequest request, CancellationToken cancellationToken)
     {
         var access = await _channels.ResolveAsync(session.UserId, request.ChannelId, ChannelType.Text, cancellationToken);
+
+        if (request.AroundMessageId is not null || request.After is not null)
+            return await ReadAroundAsync(access, request, cancellationToken);
+
         var before = MessageCursor.Decode(request.Before);
         var limit = PageSize(request.Limit);
 
@@ -176,6 +192,74 @@ public sealed class TextChannelService
         var oldest = messages.Count > 0 ? messages[^1] : null;
         messages.Reverse();
 
+        return new MessageHistoryResponse(
+            access.Channel.ChannelId,
+            await WithAttachmentsAsync(messages, cancellationToken),
+            hasMore && oldest is not null ? MessageCursor.Of(oldest).Encode() : null);
+    }
+
+    /// <summary>
+    /// The page around a message, or the page after a cursor: what a client reads when it jumps to a
+    /// message older than the newest page, and then reads back towards the present.
+    /// </summary>
+    private async Task<MessageHistoryResponse> ReadAroundAsync(
+        ChannelAccess access, MessageHistoryRequest request, CancellationToken cancellationToken)
+    {
+        var channelId = access.Channel.ChannelId;
+        var limit = PageSize(request.Limit);
+
+        if (request.Before is not null || (request.AroundMessageId is not null && request.After is not null))
+            throw ApiException.BadRequest("invalid_payload",
+                "Ask for one page at a time: around a message, before a cursor, or after one.");
+
+        List<TextMessageRecord> older;
+        List<TextMessageRecord> newer;
+        bool moreOlder;
+        bool moreNewer;
+
+        if (request.AroundMessageId is { } aroundId)
+        {
+            var target = aroundId == Guid.Empty ? null : await _messages.FindByIdAsync(aroundId, cancellationToken);
+
+            if (target is null || target.ChannelId != channelId)
+                throw ApiException.NotFound("message_not_found", "There is no such message in this channel.");
+
+            var olderCount = (limit - 1) / 2;
+            var newerCount = limit - 1 - olderCount;
+            var cursor = MessageCursor.Of(target);
+
+            var olderPage = await _messages.ReadHistoryAsync(channelId, cursor, olderCount + 1, cancellationToken);
+            var newerPage = await _messages.ReadHistoryAfterAsync(channelId, cursor, newerCount + 1, cancellationToken);
+
+            moreOlder = olderPage.Count > olderCount;
+            moreNewer = newerPage.Count > newerCount;
+            older = olderPage.Take(olderCount).Reverse().Append(target).ToList();
+            newer = newerPage.Take(newerCount).ToList();
+        }
+        else
+        {
+            var after = MessageCursor.Decode(request.After)!.Value;
+            var page = await _messages.ReadHistoryAfterAsync(channelId, after, limit + 1, cancellationToken);
+
+            // The message the cursor points at is there, so there is always a page before this one.
+            moreOlder = true;
+            moreNewer = page.Count > limit;
+            older = [];
+            newer = page.Take(limit).ToList();
+        }
+
+        var messages = older.Concat(newer).ToList();
+
+        return new MessageHistoryResponse(
+            channelId,
+            await WithAttachmentsAsync(messages, cancellationToken),
+            moreOlder && messages.Count > 0 ? MessageCursor.Of(messages[0]).Encode() : null,
+            moreNewer && messages.Count > 0 ? MessageCursor.Of(messages[^1]).Encode() : null);
+    }
+
+    private async Task<List<ChannelMessage>> WithAttachmentsAsync(
+        IReadOnlyList<TextMessageRecord> messages, CancellationToken cancellationToken)
+    {
         var withFiles = messages.Where(message => message is { IsEncrypted: true, IsDeleted: false })
             .Select(message => message.MessageId)
             .ToList();
@@ -183,11 +267,8 @@ public sealed class TextChannelService
             ? null
             : await _attachments.ListAsync(withFiles, cancellationToken);
 
-        return new MessageHistoryResponse(
-            access.Channel.ChannelId,
-            messages.Select(message => ToContract(message,
-                attachments is not null && attachments.TryGetValue(message.MessageId, out var files) ? files : null)).ToList(),
-            hasMore && oldest is not null ? MessageCursor.Of(oldest).Encode() : null);
+        return messages.Select(message => ToContract(message,
+            attachments is not null && attachments.TryGetValue(message.MessageId, out var files) ? files : null)).ToList();
     }
 
     /// <summary>

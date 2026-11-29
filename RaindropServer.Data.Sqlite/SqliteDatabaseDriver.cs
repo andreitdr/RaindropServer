@@ -419,6 +419,42 @@ public sealed class SqliteDatabaseDriver : RelationalDatabaseDriver
         """
         CREATE INDEX IF NOT EXISTS ix_raindrop_attachments_uploader
             ON raindrop_attachments (uploader_id, state)
+        """,
+
+        // Notifications: each account's read markers (channel_id all zeros is the account's floor),
+        // its mutes (scope_id all zeros is the whole server) and its devices' push targets.
+        """
+        CREATE TABLE IF NOT EXISTS raindrop_read_markers (
+            user_id         TEXT NOT NULL,
+            channel_id      TEXT NOT NULL,
+            read_at         TEXT NOT NULL,
+            read_message_id TEXT NULL,
+            updated_at      TEXT NOT NULL,
+            PRIMARY KEY (user_id, channel_id)
+        )
+        """,
+
+        """
+        CREATE TABLE IF NOT EXISTS raindrop_notification_mutes (
+            user_id     TEXT NOT NULL,
+            scope_id    TEXT NOT NULL,
+            muted_until TEXT NULL,
+            updated_at  TEXT NOT NULL,
+            PRIMARY KEY (user_id, scope_id)
+        )
+        """,
+
+        """
+        CREATE TABLE IF NOT EXISTS raindrop_push_targets (
+            user_id       TEXT NOT NULL,
+            device_id     TEXT NOT NULL,
+            platform      TEXT NOT NULL,
+            gateway_token TEXT NOT NULL,
+            payload_key   BLOB NOT NULL,
+            tag           TEXT NOT NULL,
+            created_at    TEXT NOT NULL,
+            PRIMARY KEY (user_id, device_id)
+        )
         """
     ];
 }

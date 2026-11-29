@@ -51,7 +51,8 @@ try
         services.AddRaindropLiveKit(config.ApplyTo);
 
     services.AddRaindropServer(config.ApplyTo, config.ApplyTo, config.ApplyTo,
-        configureVoice: config.ApplyTo, configureAttachments: config.ApplyTo, configureE2ee: config.ApplyTo);
+        configureVoice: config.ApplyTo, configureAttachments: config.ApplyTo, configureE2ee: config.ApplyTo,
+        configureNotifications: config.ApplyTo);
     services.AddRaindropGrpc();
 
     // Which build this is and when it started — the owner's dashboard shows both; clients never see them.
@@ -143,7 +144,8 @@ services.AddSingleton(new ServerIdentity(
         .. config.Voice.Provider is not null && config.Voice.MaximumScreenShares > 0
             ? [ServerIdentity.VoiceScreenCapability]
             : Array.Empty<string>(),
-        .. config.Attachments.Enabled ? [ServerIdentity.AttachmentsCapability] : Array.Empty<string>()
+        .. config.Attachments.Enabled ? [ServerIdentity.AttachmentsCapability] : Array.Empty<string>(),
+        ServerIdentity.NotificationsCapability, ServerIdentity.HistoryAroundCapability
     ]
 });
 var identityFingerprint = ServerCertificate.FormatFingerprint(SHA256.HashData(identityKey.PublicKey));

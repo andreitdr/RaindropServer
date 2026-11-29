@@ -5,6 +5,7 @@ using RaindropServer.Channels.Voice;
 using RaindropServer.E2ee;
 using RaindropServer.Events;
 using RaindropServer.Members;
+using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using RaindropServer.Users;
 using Google.Protobuf.WellKnownTypes;
@@ -314,6 +315,61 @@ internal static class ToWire
 
         if (member.Username is { } username)
             wire.Username = username;
+
+        return wire;
+    }
+
+    // ── Notifications ────────────────────────────────────────────────────────
+
+    public static Proto.MessagePosition ToProto(this MessagePosition position) => new()
+    {
+        SentAt = Time(position.SentAtUtc),
+        MessageId = position.MessageId is { } id ? Text(id) : ""
+    };
+
+    public static Proto.Mute ToProto(this NotificationMute mute)
+    {
+        var wire = new Proto.Mute();
+
+        if (mute.UntilUtc is { } until)
+            wire.Until = Time(until);
+
+        return wire;
+    }
+
+    public static Proto.ChannelNotificationState ToProto(this ChannelNotificationState state)
+    {
+        var wire = new Proto.ChannelNotificationState
+        {
+            ChannelId = Text(state.ChannelId),
+            ReadUpTo = state.ReadUpTo.ToProto()
+        };
+
+        if (state.Latest is { } latest)
+            wire.Latest = latest.ToProto();
+        if (state.Mute is { } mute)
+            wire.Mute = mute.ToProto();
+
+        return wire;
+    }
+
+    public static Proto.ReadMarker ToProto(this ReadMarker marker) => new()
+    {
+        ChannelId = Text(marker.ChannelId),
+        ReadUpTo = marker.ReadUpTo.ToProto()
+    };
+
+    public static Proto.NotificationScope ToScope(this MuteChange change) =>
+        change.ScopeId == NotificationScope.Server
+            ? new Proto.NotificationScope { Server = new Proto.ServerScope() }
+            : new Proto.NotificationScope { ChannelId = Text(change.ScopeId) };
+
+    public static Proto.MuteEvent ToProto(this MuteChange change)
+    {
+        var wire = new Proto.MuteEvent { Scope = change.ToScope() };
+
+        if (change.Mute is { } mute)
+            wire.Mute = mute.ToProto();
 
         return wire;
     }

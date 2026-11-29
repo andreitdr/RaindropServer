@@ -96,4 +96,16 @@ public sealed record ServerIdentity(
     /// owner has switched attachments off.
     /// </summary>
     public const string AttachmentsCapability = "attachments.v1";
+
+    /// <summary>
+    /// Advertised when the server keeps each account's read markers and mutes, lets an event stream be
+    /// hidden from presence, and can push to phones (<c>NotificationService</c>).
+    /// </summary>
+    public const string NotificationsCapability = "notifications.v1";
+
+    /// <summary>
+    /// Advertised when history can be read around a message and forward from a cursor
+    /// (<c>GetHistoryRequest.around_message_id</c> and <c>after</c>).
+    /// </summary>
+    public const string HistoryAroundCapability = "history.around.v1";
 }

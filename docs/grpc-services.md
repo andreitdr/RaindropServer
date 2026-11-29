@@ -44,6 +44,7 @@ marked anonymous.
 | `DeviceService` (`devices.proto`) | `RegisterDevice`, `ListDevices`, `RevokeDevice`, `ResetIdentity`, `CreateSessionChallenge`, `BindSession`, `GetKeyBackup`, `PutKeyBackup`, `StartDeviceLink`, `GetDeviceLinkOffer`, `ApproveDeviceLink`, `TakeDeviceLinkApproval` | [E2EE](e2ee.md#api) |
 | `DeliveryService` (`delivery.proto`) | `CreateGroup`, `GetGroupState`, `SubmitCommit`, `PutGroupInfo`, `SyncGroup`, `GetGroupRoster`, `UploadKeyPackages`, `ClaimKeyPackages`, `GetKeyPackageCount`, `ListWelcomes`, `AckWelcomes`, `GetGroupGeneration`, `ResetGroup`, `ListGroupResets`, `BanFromGroup`, `UnbanFromGroup`, `ListGroupBans` | [E2EE](e2ee.md#api) |
 | `AttachmentService` (`attachments.proto`) | `GetAttachmentPolicy`, `CreateUpload`, `Upload` *(client stream)*, `GetUploadStatus`, `CompleteUpload`, `CancelUpload`, `Download` *(server stream)* | [Attachments](attachments.md#attachment-api) |
+| `NotificationService` (`notifications.proto`) | `GetNotificationState`, `MarkChannelRead`, `MarkServerRead`, `SetMute`, `RegisterPushTarget`, `UnregisterPushTarget` | [Notifications](notifications.md#notification-api) |
 | `EventService` (`events.proto`) | `Connect` *(bidirectional stream)* | [Events](events.md) |
 
 ## Authentication
@@ -137,13 +138,14 @@ The transport lives in
 Every method uses `TryAdd*`, so a service registered before it runs wins. That is how a host swaps in
 a custom `IPermissionResolver` or `IPresenceTracker` before calling the umbrella method.
 
-### `AddRaindropServer(configureUsers?, configureChannels?, configureRoles?, configureEvents?, configureVoice?, configureAttachments?)`
+### `AddRaindropServer(configureUsers?, configureChannels?, configureRoles?, configureEvents?, configureVoice?, configureAttachments?, configureE2ee?, configureNotifications?)`
 
 The umbrella call for the domain. It registers, in order:
 1. routing and `AddRaindropEvents`
 2. `AddRaindropUsers`, `AddRaindropRoles` and `AddRaindropMembers`
 3. `AddRaindropAttachments` and `AddRaindropChannels`
 4. `AddRaindropVoice` and `AddRaindropE2ee`
+5. `AddRaindropNotifications`, which takes `configureNotifications`
 
 Attachments go before channels because text channels fill in a refusing `IMessageAttachments` when
 nothing registered one first. It registers no transport, and a database module still has to be enabled
@@ -224,6 +226,21 @@ Registers:
 
 It then calls `AddRaindropChannels()`. Register a different storage, or an `IMessageAttachments` of your
 own, before it runs. See [Attachments](attachments.md#seams-for-plugins).
+
+### `AddRaindropNotifications(configure?)`
+
+Registers:
+- `NotificationOptions`
+- `NotificationService`
+- `PushDispatcher`, once, as both the `IServerEventHandler<ChannelMessage>` that queues pushes and the
+  hosted service that sends them
+- the default `IPushGateway` (`HttpPushGateway`); register another before this runs to send pushes
+  somewhere else
+- `NotificationCleanup` as the handler for message, channel-deleted and member events and as an
+  `IDeviceListener`, and `ReadFloorOnRegistration` as an `IRegistrationListener`
+
+See [Notifications](notifications.md#what-is-registered). The stores come from the database module,
+so `AddRaindropDatabase` must also run.
 
 ### `AddRaindropVoice(configure?)`
 

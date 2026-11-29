@@ -10,6 +10,7 @@ using RaindropServer.Data;
 using RaindropServer.E2ee;
 using RaindropServer.Events;
 using RaindropServer.Members;
+using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using RaindropServer.Users;
 
@@ -34,6 +35,7 @@ public static class ServiceCollectionExtensions
     /// <param name="configureVoice">Optionally adjusts voice call rules. The media server itself is registered separately — see <see cref="AddRaindropVoice"/>.</param>
     /// <param name="configureAttachments">Optionally adjusts which files members may add to messages.</param>
     /// <param name="configureE2ee">Optionally adjusts end-to-end encryption limits and the recovery wait.</param>
+    /// <param name="configureNotifications">Optionally sets where phone pushes go.</param>
     /// <remarks>
     /// A database module still has to be enabled with <see cref="AddRaindropDatabase(IServiceCollection, Action{DatabaseOptions})"/>
     /// before the server can do anything with users.
@@ -46,7 +48,8 @@ public static class ServiceCollectionExtensions
         Action<EventOptions>? configureEvents = null,
         Action<VoiceOptions>? configureVoice = null,
         Action<AttachmentOptions>? configureAttachments = null,
-        Action<E2eeOptions>? configureE2ee = null)
+        Action<E2eeOptions>? configureE2ee = null,
+        Action<NotificationOptions>? configureNotifications = null)
     {
         services.AddRouting();
         services.AddRaindropEvents(configureEvents);
@@ -60,6 +63,48 @@ public static class ServiceCollectionExtensions
         services.AddRaindropChannels(configureChannels);
         services.AddRaindropVoice(configureVoice);
         services.AddRaindropE2ee(configureE2ee);
+        services.AddRaindropNotifications(configureNotifications);
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers notifications: each account's read markers and mutes, and pushes to phones that are
+    /// not listening. Called for you by <see cref="AddRaindropServer"/>.
+    /// </summary>
+    /// <remarks>
+    /// Register an <see cref="IPushGateway"/> first to send pushes somewhere other than the HTTP push
+    /// gateway in <see cref="NotificationOptions.PushGatewayUrl"/>.
+    /// </remarks>
+    public static IServiceCollection AddRaindropNotifications(
+        this IServiceCollection services, Action<NotificationOptions>? configure = null)
+    {
+        var options = services.FindInstance<NotificationOptions>() ?? new NotificationOptions();
+        configure?.Invoke(options);
+
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(options);
+        services.AddRaindropEvents();
+        services.TryAddSingleton<IPushGateway, HttpPushGateway>();
+
+        // One dispatcher: the handler that queues and the hosted service that drains are the same object.
+        services.TryAddSingleton<PushDispatcher>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IServerEventHandler<ChannelMessage>, PushDispatcher>(
+            sp => sp.GetRequiredService<PushDispatcher>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, PushDispatcher>(
+            sp => sp.GetRequiredService<PushDispatcher>()));
+
+        services.TryAddSingleton<NotificationService>();
+        services.TryAddSingleton<NotificationCleanup>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IServerEventHandler<ChannelMessage>, NotificationCleanup>(
+            sp => sp.GetRequiredService<NotificationCleanup>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IServerEventHandler<ChannelDeletedEvent>, NotificationCleanup>(
+            sp => sp.GetRequiredService<NotificationCleanup>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IServerEventHandler<MemberEvent>, NotificationCleanup>(
+            sp => sp.GetRequiredService<NotificationCleanup>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IDeviceListener, NotificationCleanup>(
+            sp => sp.GetRequiredService<NotificationCleanup>()));
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IRegistrationListener, ReadFloorOnRegistration>());
 
         return services;
     }
@@ -401,6 +446,9 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(driver.CreateWelcomeStore(options));
         services.AddSingleton(driver.CreateMessageReportStore(options));
         services.AddSingleton(driver.CreateAttachmentStore(options));
+        services.AddSingleton(driver.CreateReadMarkerStore(options));
+        services.AddSingleton(driver.CreateNotificationMuteStore(options));
+        services.AddSingleton(driver.CreatePushTargetStore(options));
 
         return services;
     }

@@ -18,7 +18,7 @@ useful end to end:
 | Owner dashboard | A web page on its own port, for private networks only, with its own username and password: server status, process and machine resource use (or the container's own, inside Docker), connected clients, accounts, storage, an hour of charts, and recovering a member's account with a claim code. **Checked on macOS and in tests; not yet run inside Docker or on Windows** | [Owner dashboard](dashboard.md) |
 | API | Every client call over gRPC (`raindrop.v1`, defined in RaindropProto): interceptor-resolved sessions, error statuses with `ErrorInfo` reasons, streamed uploads and downloads | [gRPC services](grpc-services.md) |
 | Accounts | Registration, login, logout, sessions, username/password changes, username availability, user lookup, leaving and rejoining, PBKDF2 hashing, retention cleanup of left accounts | [Users](users.md) |
-| Roster | Members with presence (online while an event stream is open, offline a minute after its heartbeats stop), presence broadcast | [Members](members.md) |
+| Roster | Members with presence (online while a visible event stream is open, offline a minute after its heartbeats stop), presence broadcast | [Members](members.md) |
 | Roles | Role CRUD, assignment, the 14-permission catalogue, built-in `everyone`/`owner`, permission rollouts, the in-memory permission cache | [Roles & permissions](roles-and-permissions.md) |
 | Channels | Text and voice channels, create/rename/delete, `IChannelModule` dispatch, name policy | [Channels](channels.md) |
 | Messages | Send, history paging by cursor, deletion with tombstones, moderator deletion, archived copies | [Messages](messages.md) |
@@ -30,6 +30,8 @@ useful end to end:
 | E2EE, identity | Identity keys, device certificates, device registration/listing/revocation, identity reset, session binding, sealed key backup, the device-link relay (`e2ee.devices.v1`) | [E2EE](e2ee.md) |
 | E2EE, delivery | The MLS delivery service: groups, one-commit-per-epoch, group info, key packages, Welcomes, roster, sync (`e2ee.delivery.v1`) | [E2EE](e2ee.md#the-delivery-service) |
 | Push | The bidirectional `EventService.Connect` stream with every event a member may see, heartbeats, resubscribe, plugin events, publisher/transport/handler seams | [Events](events.md) |
+| Notifications | Per-account read markers and unread state, mutes of a channel or the server, all synced to every device through the event stream; encrypted pushes to phones with no open stream, through a push gateway; event streams hidden from presence; reading history around a message and forwards (`notifications.v1`, `history.around.v1`) | [Notifications](notifications.md) |
+| Push gateway | `PushGateway`, run by the app publisher: registers device tokens, forwards pushes to APNs and FCM, stores nothing | [Push gateway](push-gateway.md) |
 | Databases | SQLite, PostgreSQL and SQL Server as separately loaded driver assemblies, schema creation on startup | [Database modules](database-modules.md) |
 | Wire format | Protobuf only; the LiveKit room API is binary Twirp too | [Wire format](wire-formats.md) |
 | Transport | TLS always (no plain-HTTP mode), self-signed by default, fingerprint pinning, a P-256 server identity key | [Transport security](transport-security.md) |
@@ -47,7 +49,7 @@ each channel's MLS group through this delivery service. See
 
 ### Chat
 - **Message editing.** Messages can only be sent and deleted.
-- **Reactions, threads, pinned messages, typing indicators, read state / unread counts, mentions and
+- **Reactions, threads, pinned messages, typing indicators, mentions and
   server-side search.** None of these exist in the schema or the API.
 - **Direct messages.** Every conversation is a channel on a server.
 - **Per-channel permission overrides.** Permissions are resolved server-wide;
@@ -93,3 +95,6 @@ each channel's MLS group through this delivery service. See
   [Architecture overview](architecture-overview.md#the-decentralisation-principle).
 - **Server-readable message content as the default.** New message features are expected to work with
   ciphertext the server cannot read; the report flow is the model for anything moderation needs.
+- **Message text in notifications.** A push or a notification says who wrote where, and never what: the
+  server cannot read an encrypted message, and a push passes through Apple or Google. This is a
+  product decision, not a gap. [Notifications](notifications.md)

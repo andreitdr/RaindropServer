@@ -5,7 +5,8 @@
 [`IDatabaseDriver`](../RaindropServer/Data/IDatabaseDriver.cs) is the whole contract a database module
 implements: a `Name`, a store per kind of data (`IUserStore`, `IChannelStore`, `IRoleStore`,
 `ITextMessageStore`, `IDeletedMessageStore`, `IVoiceMuteStore`, `IAttachmentStore`, and for end-to-end
-encryption `IDeviceStore` and `IKeyBackupStore`), and idempotent schema DDL (`EnsureSchemaAsync` — must be safe to run on every
+encryption `IDeviceStore` and `IKeyBackupStore`, and for [notifications](notifications.md) `IReadMarkerStore`,
+`INotificationMuteStore` and `IPushTargetStore`), and idempotent schema DDL (`EnsureSchemaAsync` — must be safe to run on every
 startup, since it runs unless `DatabaseOptions.AutoCreateSchema` is turned off).
 
 `ResetSchemaAsync` is the dev-only counterpart: drops every table the driver owns, if present, so a
@@ -93,7 +94,8 @@ Tables: `raindrop_users`, `raindrop_channels`, `raindrop_text_messages`, `raindr
 group to a new generation) and `raindrop_mls_group_bans` (devices and accounts kept out of a channel's group), and
 `raindrop_encrypted_messages` (encrypted messages, merged with `raindrop_text_messages` when history is
 read), `raindrop_message_reports` (reported encrypted messages, with the text the reporter revealed) — public keys and opaque blobs in byte columns (`BLOB`, `bytea`, `varbinary`), epochs as `bigint` — and
-`raindrop_attachments` ([attachments](attachments.md)).
+`raindrop_attachments` ([attachments](attachments.md)), and for [notifications](notifications.md)
+`raindrop_read_markers`, `raindrop_notification_mutes` and `raindrop_push_targets`.
 
 `CreateDeviceStore`, `CreateKeyBackupStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
@@ -127,6 +129,30 @@ one per file inside `InTransactionAsync`, so a race between two messages settles
 `CreateAttachmentStore` has the same refusing default as the E2EE factories. A new table, so existing
 databases gain it without an `ALTER`; a third-party driver deriving from `RelationalDatabaseDriver` adds
 its `CREATE TABLE`.
+
+The three [notification](notifications.md) tables hold state per account, and are cleaned up when a
+channel is deleted, a member leaves or a device is revoked (`NotificationCleanup`):
+
+- `raindrop_read_markers(user_id, channel_id, read_at, read_message_id, updated_at)`, primary key
+  `(user_id, channel_id)`. `read_at` and `read_message_id` are the marker's position. The row with
+  `channel_id` all zeros is the account's floor; `read_message_id` is null there. The store's
+  `AdvanceAsync` only moves a row forward.
+- `raindrop_notification_mutes(user_id, scope_id, muted_until, updated_at)`, primary key
+  `(user_id, scope_id)`. `scope_id` is a channel, or all zeros for the whole server; a null
+  `muted_until` is until it is turned off.
+- `raindrop_push_targets(user_id, device_id, platform, gateway_token, payload_key, tag, created_at)`,
+  primary key `(user_id, device_id)`: one row per device. `platform` is text, and `payload_key` is a
+  byte column bound with `AddBytes`.
+
+`IDatabaseDriver` gained `CreateReadMarkerStore`, `CreateNotificationMuteStore` and
+`CreatePushTargetStore`, each with the same refusing default as the E2EE factories, so an older
+third-party driver still loads and fails only when notifications are used. `ITextMessageStore` gained
+two default methods that refuse the same way: `ReadHistoryAfterAsync` (a page going forward from a
+cursor, for [reading around a message](messages.md#reading-around-a-message-and-forwards)) and
+`FindLatestAsync` (the newest message that is not deleted, optionally leaving out one author's, which
+is what unread is measured against). `RelationalDatabaseDriver` implements all of them; a driver
+deriving from it adds the three `CREATE TABLE` statements. All three are new tables, so existing
+databases gain them without an `ALTER`.
 
 `raindrop_deleted_messages` holds the original text of every deleted message (see
 [the deleted-message archive](messages.md#the-deleted-message-archive)): `message_id` is its primary key —

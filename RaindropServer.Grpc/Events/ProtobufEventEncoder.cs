@@ -6,6 +6,7 @@ using RaindropServer.Channels.Voice;
 using RaindropServer.E2ee;
 using RaindropServer.Events;
 using RaindropServer.Grpc.Mapping;
+using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using static RaindropServer.Grpc.Mapping.Wire;
 using Proto = RaindropServer.Grpc.Protocol;
@@ -112,6 +113,12 @@ public sealed class ProtobufEventEncoder : IEventEncoder
         {
             RecoveryChanged = new Proto.RecoveryChangedEvent { Recoveries = { recovery.Recoveries.Select(r => r.ToProto()) } }
         },
+
+        (NotificationEventTypes.ReadMarkersUpdated, ReadMarkersEvent markers) => new()
+        {
+            ReadMarkersUpdated = new Proto.ReadMarkersEvent { Markers = { markers.Markers.Select(marker => marker.ToProto()) } }
+        },
+        (NotificationEventTypes.MuteUpdated, MuteChange change) => new() { MuteUpdated = change.ToProto() },
 
         // Anything else is a plugin's. A built-in type arriving with an unexpected payload falls through
         // to here too, and is refused below unless that payload happens to be a protobuf message.

@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Authorization;
 using RaindropServer.E2ee;
 using RaindropServer.Grpc.Mapping;
 using RaindropServer.Members;
+using RaindropServer.Notifications;
 using RaindropServer.Security;
 using RaindropServer.Users;
 using static RaindropServer.Grpc.Mapping.Wire;
@@ -14,8 +15,13 @@ namespace RaindropServer.Grpc.Services;
 public sealed class ServerGrpcService : Proto.ServerService.ServerServiceBase
 {
     private readonly ServerIdentity _identity;
+    private readonly NotificationOptions _notifications;
 
-    public ServerGrpcService(ServerIdentity identity) => _identity = identity;
+    public ServerGrpcService(ServerIdentity identity, NotificationOptions notifications)
+    {
+        _identity = identity;
+        _notifications = notifications;
+    }
 
     [AllowAnonymous]
     public override Task<Proto.GetServerInfoResponse> GetServerInfo(
@@ -33,6 +39,8 @@ public sealed class ServerGrpcService : Proto.ServerService.ServerServiceBase
             response.IdentityKey = Bytes(key);
         if (_identity.TlsBindingSignature is { } signature)
             response.TlsBindingSignature = Bytes(signature);
+        if (_notifications.PushGatewayUrl is { } gateway)
+            response.PushGatewayUrl = gateway.ToString();
 
         return Task.FromResult(response);
     }

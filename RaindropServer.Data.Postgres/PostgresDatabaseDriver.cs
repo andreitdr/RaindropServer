@@ -413,6 +413,42 @@ public sealed class PostgresDatabaseDriver : RelationalDatabaseDriver
         """
         CREATE INDEX IF NOT EXISTS ix_raindrop_attachments_uploader
             ON raindrop_attachments (uploader_id, state)
+        """,
+
+        // Notifications: each account's read markers (channel_id all zeros is the account's floor),
+        // its mutes (scope_id all zeros is the whole server) and its devices' push targets.
+        """
+        CREATE TABLE IF NOT EXISTS raindrop_read_markers (
+            user_id         varchar(36) NOT NULL,
+            channel_id      varchar(36) NOT NULL,
+            read_at         timestamptz NOT NULL,
+            read_message_id varchar(36) NULL,
+            updated_at      timestamptz NOT NULL,
+            PRIMARY KEY (user_id, channel_id)
+        )
+        """,
+
+        """
+        CREATE TABLE IF NOT EXISTS raindrop_notification_mutes (
+            user_id     varchar(36) NOT NULL,
+            scope_id    varchar(36) NOT NULL,
+            muted_until timestamptz NULL,
+            updated_at  timestamptz NOT NULL,
+            PRIMARY KEY (user_id, scope_id)
+        )
+        """,
+
+        """
+        CREATE TABLE IF NOT EXISTS raindrop_push_targets (
+            user_id       varchar(36) NOT NULL,
+            device_id     varchar(36) NOT NULL,
+            platform      varchar(64) NOT NULL,
+            gateway_token text NOT NULL,
+            payload_key   bytea NOT NULL,
+            tag           varchar(64) NOT NULL,
+            created_at    timestamptz NOT NULL,
+            PRIMARY KEY (user_id, device_id)
+        )
         """
     ];
 }

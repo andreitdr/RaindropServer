@@ -1,6 +1,7 @@
 using RaindropServer.Channels.Text;
 using RaindropServer.Data.Relational;
 using RaindropServer.E2ee;
+using RaindropServer.Notifications;
 
 namespace RaindropServer.Tests;
 
@@ -279,5 +280,97 @@ public class DatabaseResetTests
         await driver.ResetSchemaAsync(options, default);
         await driver.EnsureSchemaAsync(options, default);
         await Sessions.ActiveUserAsync(users);
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabases.Providers), MemberType = typeof(TestDatabases))]
+    public async Task Racing_read_markers_keep_the_latest_and_never_move_back(string provider)
+    {
+        var (driver, options) = await TestDatabases.OpenAsync(provider);
+        var markers = driver.CreateReadMarkerStore(options);
+        var userId = Guid.NewGuid();
+        var channelId = Guid.NewGuid();
+        var start = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var positions = Enumerable.Range(0, 16)
+            .Select(i => new MessagePosition(start.AddSeconds(i), Guid.NewGuid()))
+            .ToList();
+
+        await Task.WhenAll(positions.Select(position => Task.Run(() =>
+            markers.AdvanceAsync(new ReadMarkerRecord(userId, channelId, position, DateTime.UtcNow), default))));
+
+        var kept = Assert.Single(await markers.ListAsync(userId, default));
+        Assert.Equal(positions[^1], kept.Position);
+
+        var back = await markers.AdvanceAsync(new ReadMarkerRecord(userId, channelId, positions[0], DateTime.UtcNow), default);
+        Assert.False(back.Moved);
+        Assert.Equal(positions[^1], back.Current.Position);
+
+        // A floor has no message, and reads back without one.
+        await markers.AdvanceAsync(new ReadMarkerRecord(userId, Guid.Empty, new MessagePosition(start, null), DateTime.UtcNow), default);
+        Assert.Null((await markers.ListAsync(userId, default)).Single(m => m.ChannelId == Guid.Empty).Position.MessageId);
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabases.Providers), MemberType = typeof(TestDatabases))]
+    public async Task Mutes_and_push_targets_are_replaced_in_place_and_removed(string provider)
+    {
+        var (driver, options) = await TestDatabases.OpenAsync(provider);
+        var mutes = driver.CreateNotificationMuteStore(options);
+        var targets = driver.CreatePushTargetStore(options);
+        var userId = Guid.NewGuid();
+        var channelId = Guid.NewGuid();
+        var until = new DateTime(2030, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+
+        await mutes.SetAsync(new NotificationMuteRecord(userId, channelId, until, DateTime.UtcNow), default);
+        await mutes.SetAsync(new NotificationMuteRecord(userId, channelId, null, DateTime.UtcNow), default);
+        await mutes.SetAsync(new NotificationMuteRecord(userId, NotificationScope.Server, until, DateTime.UtcNow), default);
+        var listed = await mutes.ListAsync(userId, default);
+        Assert.Equal(2, listed.Count);
+        Assert.Null(listed.Single(m => m.ScopeId == channelId).MutedUntilUtc);
+        Assert.Equal(until, listed.Single(m => m.ScopeId == NotificationScope.Server).MutedUntilUtc);
+
+        await mutes.DeleteScopeAsync(channelId, default);
+        Assert.Single(await mutes.ListAsync(userId, default));
+
+        var deviceId = Guid.NewGuid();
+        var key = new byte[32];
+        await targets.SetAsync(new PushTargetRecord(userId, deviceId, PushPlatform.Apns, "one", key, "tag", DateTime.UtcNow), default);
+        await targets.SetAsync(new PushTargetRecord(userId, deviceId, PushPlatform.Fcm, "two", key, "tag", DateTime.UtcNow), default);
+        var target = Assert.Single(await targets.ListAsync(userId, default));
+        Assert.Equal(("two", PushPlatform.Fcm), (target.GatewayToken, target.Platform));
+
+        await targets.RemoveAsync(userId, deviceId, default);
+        Assert.Empty(await targets.ListAsync(userId, default));
+    }
+
+    [Theory]
+    [MemberData(nameof(TestDatabases.Providers), MemberType = typeof(TestDatabases))]
+    public async Task The_latest_message_skips_the_author_and_tombstones_and_history_reads_forward(string provider)
+    {
+        var (driver, options) = await TestDatabases.OpenAsync(provider);
+        var messages = driver.CreateTextMessageStore(options);
+        var channelId = Guid.NewGuid();
+        var alice = Guid.NewGuid();
+        var bob = Guid.NewGuid();
+        var start = new DateTime(2026, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+
+        TextMessageRecord Message(int second, Guid author) => new()
+        {
+            MessageId = Guid.NewGuid(), ChannelId = channelId, AuthorId = author, Content = "x", SentAtUtc = start.AddSeconds(second)
+        };
+
+        var first = Message(1, alice);
+        var second = Message(2, bob);
+        var third = Message(3, alice);
+        foreach (var message in new[] { first, second, third })
+            await messages.InsertAsync(message, default);
+        await messages.UpdateAsync(third.AsDeleted(bob, start.AddSeconds(4)), default);
+
+        Assert.Equal(second.MessageId, (await messages.FindLatestAsync(channelId, null, default))!.MessageId);
+        Assert.Equal(first.MessageId, (await messages.FindLatestAsync(channelId, bob, default))!.MessageId);
+        Assert.Null(await messages.FindLatestAsync(Guid.NewGuid(), null, default));
+
+        var forward = await messages.ReadHistoryAfterAsync(channelId, MessageCursor.Of(first), 10, default);
+        Assert.Equal([second.MessageId, third.MessageId], forward.Select(m => m.MessageId));
     }
 }

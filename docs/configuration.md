@@ -250,6 +250,25 @@ write it, and a repeated entry is a warning. A section of settings that includes
 overrides) is still checked strictly: a misspelled setting beside it is reported, and so is a map
 value that is not a whole number.
 
+### `notifications`
+
+See [Notifications](notifications.md) for the model this configures.
+
+```json
+"notifications": {
+  "pushGatewayUrl": null,
+  "pushTimeoutSeconds": 10
+}
+```
+
+- `pushGatewayUrl` — the [push gateway](push-gateway.md) this server sends phone pushes through, for
+  example `https://push.example.org`. Left out (`null`), the server sends no pushes: phones hear about
+  messages only while the app is running. It must be an `https` address (a loopback address may use
+  plain http); anything else is an error. Clients are told it in the handshake, and register only
+  with a gateway their app trusts.
+- `pushTimeoutSeconds` — how long one call to the gateway may take before it counts as failed; 1 to 60
+  seconds. The default is 10.
+
 ### `dashboard`
 
 The [owner dashboard](dashboard.md), off unless set (the shipped `raindrop.json` and the Docker image turn
@@ -297,6 +316,7 @@ Used by the Docker container instead of editing `raindrop.json` directly:
 | `RAINDROP_ATTACHMENTS_ENABLED` | `attachments.enabled` |
 | `RAINDROP_ATTACHMENTS_PATH` | `attachments.storagePath` |
 | `RAINDROP_ATTACHMENTS_MAX_MB` | `attachments.maximumFileSizeMegabytes` (a whole number) |
+| `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL` | `notifications.pushGatewayUrl` |
 | `RAINDROP_DASHBOARD_ENABLED` | `dashboard.enabled` |
 | `RAINDROP_DASHBOARD_URL` | `dashboard.url` — the Docker image sets `https://0.0.0.0:5002` |
 | `RAINDROP_DASHBOARD_ALLOWED_NETWORKS` | `dashboard.allowedNetworks`, as a comma-separated list |
@@ -334,6 +354,7 @@ find, naming each problem by the setting path it lives at):
 | `RoleOptions.Validate` | an `everyone` role seeded with permissions that administer the server |
 | `VoiceOptions.Validate` | call size, join grace and reconcile interval |
 | `LiveKitOptions.Validate` | the media server's address and credentials — see [Voice](voice.md#what-is-checked-at-startup) |
+| `NotificationOptions.Validate` | the push gateway's address (https) and the timeout |
 | `DashboardOptions.Validate` | the dashboard's address and allowed networks — see [Owner dashboard](dashboard.md#who-can-reach-it) |
 | `ServerHostOptions.Validate` | the listening addresses, extra listeners such as the dashboard's (https, on a port of their own), and the certificate against the names they promise |
 

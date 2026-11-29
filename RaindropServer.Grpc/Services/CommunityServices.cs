@@ -214,7 +214,9 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
             new MessageHistoryRequest(
                 Id(request.ChannelId, "channel_id"),
                 request.HasBefore ? request.Before : null,
-                request.HasLimit ? request.Limit : null),
+                request.HasLimit ? request.Limit : null,
+                OptionalId(request.HasAroundMessageId, request.AroundMessageId, "around_message_id"),
+                request.HasAfter ? request.After : null),
             context.CancellationToken);
 
         var response = new Proto.GetHistoryResponse
@@ -225,6 +227,8 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
 
         if (page.NextCursor is { } cursor)
             response.NextCursor = cursor;
+        if (page.NewerCursor is { } newer)
+            response.NewerCursor = newer;
 
         return response;
     }

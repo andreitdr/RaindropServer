@@ -28,7 +28,7 @@ same formats is [E2EE](e2ee.md).
 
 | Doc | Covers |
 |---|---|
-| [Architecture overview](architecture-overview.md) | Solution layout, the nine projects, how they depend on each other |
+| [Architecture overview](architecture-overview.md) | Solution layout, the eleven projects, how they depend on each other |
 | [gRPC services & DI wiring](grpc-services.md) | The `raindrop.v1` services, authentication, how errors arrive, `IRouteContributor`, `AddRaindropServer`/`AddRaindropGrpc` and friends |
 | [Wire format](wire-formats.md) | Protobuf over gRPC, and the three things that are not |
 | [Transport security](transport-security.md) | TLS, self-signed certificates, fingerprint pinning |
@@ -40,6 +40,8 @@ same formats is [E2EE](e2ee.md).
 | [Messages](messages.md) | Text messages, history paging, deletion/tombstones, Message API |
 | [Attachments](attachments.md) | End-to-end encrypted files in messages: streamed, resumable uploads, what the owner's size and type rules are enforced on, storage, cleanup, previews, Attachment API |
 | [Voice](voice.md) | Voice channels: group calls on a LiveKit sidecar, mute/deafen, mute for everyone, camera video, screen sharing, the signalling relay, Voice API |
+| [Notifications](notifications.md) | Unread state and mutes kept per account on each server, synced to every device, and the encrypted pushes to phones with no open stream |
+| [Push gateway](push-gateway.md) | `PushGateway`, the small service the app publisher runs to forward pushes to APNs and FCM: why it exists, its HTTP API, configuration and rate limits |
 | [Events (push)](events.md) | The bidirectional `EventService.Connect` stream, heartbeats, every event, how a stream ends, and the publisher/transport/handler seams plugins build on |
 | [Database modules](database-modules.md) | `IDatabaseDriver`, the relational store family, schema, adding a driver |
 | [Configuration](configuration.md) | `raindrop.json`, environment variables, the owner console |
@@ -61,10 +63,11 @@ same formats is [E2EE](e2ee.md).
   LiveKit's own protocol. The [owner dashboard](dashboard.md) is a JSON page on a port of its own that
   clients never reach.
 - **Push:** a bidirectional gRPC stream delivers every change a member may see, as it happens; its
-  heartbeats are what presence is made of.
+  heartbeats are what presence is made of. Phones with no stream get an encrypted push through a
+  [push gateway](push-gateway.md) instead.
 - **What's implemented:** accounts, sessions, roles/permissions, text channels and messages, end-to-end
   encrypted file attachments, voice channels (audio on a LiveKit sidecar, media end-to-end encrypted),
-  push events, and the full E2EE server side — identities, device linking, key backup and the MLS
+  push events, notifications (unread state, mutes and phone pushes), and the full E2EE server side — identities, device linking, key backup and the MLS
   delivery service.
 - **End-to-end encryption:** working end to end. The server holds identity and device records, the
   sealed key backup, group state and ciphertext, and never a private key or a plaintext message. The
@@ -73,7 +76,7 @@ same formats is [E2EE](e2ee.md).
   [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption).
   A server advertises `e2ee.devices.v1`, `e2ee.delivery.v1` and `e2ee.voice.v1` so a client can tell
   what it supports.
-- **What's not implemented yet:** message editing, reactions, threads, read state, direct messages,
+- **What's not implemented yet:** message editing, reactions, threads, direct messages,
   invites/bans, per-channel permission overrides, schema
   migrations, and event replay/resume (a reconnecting client re-reads instead). The full list, with
   the seams each one would go through, is in [Roadmap](roadmap.md).
