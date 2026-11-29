@@ -211,6 +211,28 @@ Unlike the server's Dockerfile, the gateway's needs no RaindropProto build conte
 publishes self-contained `PushGateway-<version>-<rid>` archives next to the server's, and `ci.yml`
 runs a `dotnet publish` of it on every push.
 
+### Beside the server, on the owner's own Docker host
+
+`docker-compose.yml` has a `pushgateway` service in the opt-in `push` profile. It reads its settings
+from `data/push/gateway.env` and mounts `data/push` read-only at `/app/keys`, and publishes plain HTTP
+on port 5003 (`RAINDROP_GATEWAY_PUBLISH` to narrow it) for a reverse proxy to put TLS in front of.
+`push-setup.sh` does the whole setup from a Mac in one command:
+
+```bash
+./push-setup.sh --url https://push.example.org/ --fcm-service-account ~/Downloads/<project>-firebase-adminsdk-….json
+```
+
+```bash
+./push-setup.sh --url https://push.example.org/ --apns-key ~/Downloads/AuthKey_ABCDE12345.p8 --apns-team-id TEAMID1234 --apns-sandbox
+```
+
+It checks the files, copies them into `data/push` (through a throwaway container, since Docker owns
+`data/`), writes `gateway.env` with a secret generated once and kept on every later run, keeps the
+provider a run leaves out as it was, and sets `RAINDROP_PUSH_GATEWAY_URL` in the server's `.env`.
+`deploy.sh` then starts the gateway whenever `data/push/gateway.env` exists, and hands the URL to the
+server as `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL` through the override it writes. What is left by
+hand: the DNS record and a reverse-proxy host for the URL, pointing at the host's port 5003.
+
 ## Code map
 
 | File | What it does |

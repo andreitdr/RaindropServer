@@ -68,6 +68,27 @@ services:
       # ServerCli/Dockerfile and docs/transport-security.md#two-consequences.
       - ./data/server:/app/data
 
+  pushgateway:
+    # The push gateway phones are pushed through (docs/push-gateway.md). Only for whoever publishes the
+    # app: a server owner never needs it. Opt-in, in the "push" profile, and configured entirely from
+    # ./data/push — gateway.env (the RAINDROP_GATEWAY_* settings) beside the APNs .p8 key and the FCM
+    # service-account file, which are mounted read-only at /app/keys. push-setup.sh writes all of it,
+    # and deploy.sh starts this service whenever data/push/gateway.env exists.
+    profiles: ["push"]
+    build:
+      context: .
+      dockerfile: PushGateway/Dockerfile
+    restart: unless-stopped
+    env_file:
+      - path: ./data/push/gateway.env
+        required: false
+    ports:
+      # Plain HTTP: TLS ends at the reverse proxy in front (a proxy host for push.example.org pointing
+      # here). Publish it on one address to keep it off other networks, e.g. 192.168.1.10:5003.
+      - "${RAINDROP_GATEWAY_PUBLISH:-5003}:8080"
+    volumes:
+      - ./data/push:/app/keys:ro
+
   postgres:
     image: postgres:16-alpine
     restart: unless-stopped

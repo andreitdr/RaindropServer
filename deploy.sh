@@ -249,6 +249,25 @@ services:
       labels:
         raindrop.deploy: "true"   # lets deploy.sh clean up superseded images without touching others
 YAML
+    # Phones are pushed through the gateway .env names (push-setup.sh sets it). Added here rather than
+    # in docker-compose.yml so a server without one is not handed an empty variable to warn about.
+    local gateway
+    gateway="$(env_value RAINDROP_PUSH_GATEWAY_URL)"
+    if [ -n "$gateway" ]; then
+        cat >> docker-compose.override.yml <<YAML
+    environment:
+      RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL: "$gateway"
+YAML
+    fi
+    if [ -f data/push/gateway.env ]; then
+        cat >> docker-compose.override.yml <<'YAML'
+  pushgateway:
+    build:
+      context: ./src
+      labels:
+        raindrop.deploy: "true"
+YAML
+    fi
 }
 
 mode_check() {
@@ -369,6 +388,13 @@ mode_deploy() {
 
     say "Starting the stack"
     docker compose up -d server
+
+    # The push gateway, where this machine runs one (push-setup.sh): data/push/gateway.env says so.
+    if [ -f data/push/gateway.env ]; then
+        say "Building and starting the push gateway"
+        docker compose --profile push build pushgateway
+        docker compose --profile push up -d pushgateway
+    fi
 
     docker image prune -f --filter 'label=raindrop.deploy=true' >/dev/null 2>&1 || true
 }

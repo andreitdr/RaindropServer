@@ -130,7 +130,9 @@ it exports the committed `HEAD` (or `--ref`) with `git archive`, and RaindropPro
 beside it, builds the image on the server, restarts `server`, and checks — with `ServerCli probe` run
 inside the container — that the server's identity key did not change. `--dry-run` changes nothing, and
 deploying an older ref is the rollback. State (`data/`, `.env`) lives outside the build context on the
-server and is never touched.
+server and is never touched. Phone pushes on the same host are `./push-setup.sh` (the gateway's credentials into `data/push`,
+its URL into `.env`), after which `deploy.sh` also starts the `pushgateway` service — see
+[`docs/push-gateway.md`](docs/push-gateway.md#beside-the-server-on-the-owners-own-docker-host).
 
 ## Warnings are errors; no release with either
 
