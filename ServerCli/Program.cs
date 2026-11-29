@@ -25,6 +25,12 @@ using ServerCli;
 if (args is ["probe", var probeUrl])
     return await ServerProbe.RunAsync(probeUrl);
 
+// `ServerCli check` checks this server's configuration and everything it names that can be asked —
+// the media server, the attachments folder, the push gateway — then exits: 0 when the server would
+// start without a problem, 1 when it would not. It starts nothing, opens no port and touches neither
+// the database nor the certificate. deploy.sh runs it on a new image before replacing the running server.
+var checkOnly = args is ["check"];
+
 // ── 1. Read the server owner's configuration, and check it ───────────────────
 // raindrop.json sits next to the executable; RAINDROP_* environment variables override it. Every
 // section is then handed to the component whose settings they are, and everything the owner has got
@@ -57,6 +63,16 @@ try
 
     // Which build this is and when it started — the owner's dashboard shows both; clients never see them.
     services.AddSingleton(ServerBuildInfo.For(typeof(ServerConfig).Assembly));
+
+    if (checkOnly)
+    {
+        // Registered, never connected to: the checks below only need the services to be resolvable.
+        services.AddRaindropDatabase(config.ApplyTo);
+        var checkDashboard = new DashboardOptions();
+        config.ApplyTo(checkDashboard);
+        if (checkDashboard.Enabled)
+            services.AddRaindropDashboard(checkDashboard);
+    }
 }
 catch (InvalidOperationException ex)
 {
@@ -64,6 +80,18 @@ catch (InvalidOperationException ex)
     // owner's typo to fix, not a stack trace.
     Console.Error.WriteLine($"Cannot start Raindrop: {ex.Message}");
     return 1;
+}
+
+if (checkOnly)
+{
+    var surroundings = await services.RunRaindropStartupChecksAsync(new ConfigurationReport());
+    if (!PrintProblems(surroundings, "this server's surroundings"))
+        return 1;
+
+    Console.WriteLine("raindrop.json and the RAINDROP_* variables are valid, and everything they name answered.");
+    Console.WriteLine(DescribeNotifications(config.Notifications));
+    Console.WriteLine("Not checked here: the database connection and the TLS certificate, which the server checks as it starts.");
+    return 0;
 }
 
 // ── 3. Enable the database and create any missing tables ─────────────────────
@@ -145,7 +173,10 @@ services.AddSingleton(new ServerIdentity(
             ? [ServerIdentity.VoiceScreenCapability]
             : Array.Empty<string>(),
         .. config.Attachments.Enabled ? [ServerIdentity.AttachmentsCapability] : Array.Empty<string>(),
-        ServerIdentity.NotificationsCapability, ServerIdentity.HistoryAroundCapability
+        // Only while the owner has notifications on: a client that does not see it shows no unread
+        // dots and offers no mute, and never asks.
+        .. config.Notifications.Enabled ? [ServerIdentity.NotificationsCapability] : Array.Empty<string>(),
+        ServerIdentity.HistoryAroundCapability
     ]
 });
 var identityFingerprint = ServerCertificate.FormatFingerprint(SHA256.HashData(identityKey.PublicKey));
@@ -202,6 +233,8 @@ Console.WriteLine(config.VoiceProvider is null
 Console.WriteLine(config.Attachments.Enabled
     ? $"Attachments: up to {config.Attachments.MaximumFileSizeMegabytes} MB, kept in {server.Services.GetRequiredService<AttachmentOptions>().StoragePath}"
     : "Attachments: off — set attachments.enabled in raindrop.json to let members share files.");
+
+Console.WriteLine(DescribeNotifications(config.Notifications));
 
 var dashboard = dashboardOptions.Enabled ? server.Services.GetRequiredService<DashboardAuth>() : null;
 PrintDashboard();
@@ -340,6 +373,14 @@ return 0;
 
 // Prints what a configuration check found, and says whether the server may carry on. Warnings go to
 // stdout and errors to stderr, so a container's logs keep the two apart.
+// One line on whether this server notifies, and how phones hear about messages.
+static string DescribeNotifications(NotificationConfig notifications) =>
+    !notifications.Enabled
+        ? "Notifications: off — set notifications.enabled in raindrop.json to keep read state and mutes and notify members."
+        : string.IsNullOrWhiteSpace(notifications.PushGatewayUrl)
+            ? "Notifications: on, without phone pushes — set notifications.pushGatewayUrl to push to phones whose app is closed."
+            : $"Notifications: on, phone pushes through {notifications.PushGatewayUrl.Trim()}";
+
 static bool PrintProblems(ConfigurationReport report, string subject)
 {
     if (report.HasProblems)

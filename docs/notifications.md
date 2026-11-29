@@ -10,7 +10,26 @@ The code is in [`RaindropServer/Notifications/`](../RaindropServer/Notifications
 [`NotificationGrpcService`](../RaindropServer.Grpc/Services/NotificationGrpcService.cs). A server
 advertises the capability `notifications.v1` (`ServerIdentity.NotificationsCapability`), together with
 `history.around.v1` (`ServerIdentity.HistoryAroundCapability`, see [Messages](messages.md#reading-around-a-message-and-forwards)).
-`ServerCli` advertises both.
+`ServerCli` advertises `history.around.v1` always, and `notifications.v1` only while the owner has
+turned notifications on.
+
+## The owner's switch
+
+Whether this server keeps its members' read state and mutes, and whether anything leaves it for a push
+gateway, is the owner's choice. `notifications.enabled` ([Configuration](configuration.md#notifications),
+`RAINDROP_NOTIFICATIONS_ENABLED`) is **off by default**, and [`deploy.sh`](deployment.md#the-server-setup-notifications)
+asks the question. While it is off:
+
+- the server does not advertise `notifications.v1`, so a client shows no unread dots and offers no mute,
+  and never asks;
+- `NotificationService` refuses every call with `notifications_disabled` (`UNAVAILABLE`);
+- nothing is stored or published: `OnMessageSentAsync` returns before it records or queues anything;
+- the handshake carries no `push_gateway_url`, and no push is sent (`NotificationOptions.ActiveGateway`
+  is null whatever `pushGatewayUrl` says; setting one while off is a configuration warning).
+
+At startup, [`PushGatewayStartupCheck`](../RaindropServer/Notifications/PushGatewayStartupCheck.cs) (and
+`ServerCli check`) asks the gateway's `<url>v1/health` when notifications are on with a URL. See
+[Configuration](configuration.md#going-and-looking) for what is a warning and what an error.
 
 **The state lives on each server, per account.** Servers are independent, so one server cannot know
 what an account has read on another. And the server needs the mutes itself, to skip pushes.
@@ -66,9 +85,11 @@ an unread dot.
 
 A phone with the app closed has no event stream, so the server pushes to it. Self-hosted servers cannot
 hold the app's Apple and Google credentials, so a server sends pushes through the
-[push gateway](push-gateway.md) its owner names, and tells clients which one in `GetServerInfo`
-(`push_gateway_url`). Without `notifications.pushGatewayUrl` ([Configuration](configuration.md#notifications))
-the server sends no pushes, and `RegisterPushTarget` is refused with `push_unavailable`.
+[push gateway](push-gateway.md) its owner names (the owner's own, on their own domain), and tells
+clients which one in `GetServerInfo` (`push_gateway_url`). Without `notifications.pushGatewayUrl`
+([Configuration](configuration.md#notifications)), or with notifications off, the server sends no
+pushes, and `RegisterPushTarget` is refused with `push_unavailable` (with notifications off, every call
+is refused with `notifications_disabled` first).
 
 ### Registering
 
@@ -142,14 +163,15 @@ All authenticated. `raindrop.v1.NotificationService`:
 
 The contracts are in
 [`NotificationContracts.cs`](../RaindropServer/Notifications/NotificationContracts.cs). Error codes:
-`message_not_found`, `invalid_mute`, `device_required`, `push_unavailable`, `invalid_push_target`, and
+`notifications_disabled` (the owner has notifications off), `message_not_found`, `invalid_mute`,
+`device_required`, `push_unavailable`, `invalid_push_target`, and
 the [channel error codes](channels.md#error-codes) for a channel that is not there.
 
 ## What is registered
 
 `AddRaindropNotifications` (called by `AddRaindropServer`, with its `configureNotifications`) registers
 `NotificationService`, `PushDispatcher`, the default `IPushGateway` (`HttpPushGateway`),
-`NotificationCleanup` and `ReadFloorOnRegistration`. See [gRPC services](grpc-services.md#addraindropnotificationsconfigure).
+`NotificationCleanup`, `ReadFloorOnRegistration` and `PushGatewayStartupCheck`. See [gRPC services](grpc-services.md#addraindropnotificationsconfigure).
 The stores are part of the database module: [Database modules](database-modules.md#schema). A plugin
 or a test replaces `IPushGateway` to send pushes elsewhere; register yours first.
 

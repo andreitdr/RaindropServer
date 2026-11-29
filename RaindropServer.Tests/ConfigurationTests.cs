@@ -111,6 +111,46 @@ public class ServerConfigTests : IDisposable
         Assert.Single(report.Problems, problem => problem.Setting == setting);
 
     [Fact]
+    public void Notifications_are_off_unless_the_owner_turns_them_on()
+    {
+        var (config, report) = Read("{}");
+        var options = new RaindropServer.Notifications.NotificationOptions();
+        config.ApplyTo(options);
+
+        Assert.False(report.HasProblems);
+        Assert.False(options.Enabled);
+        Assert.Null(options.ActiveGateway);
+    }
+
+    [Fact]
+    public void Turned_on_with_their_own_gateway_notifications_push_through_it()
+    {
+        var (config, report) = Read("""
+            { "notifications": { "enabled": true, "pushGatewayUrl": "https://push.example.org" } }
+            """);
+        var options = new RaindropServer.Notifications.NotificationOptions();
+        config.ApplyTo(options);
+
+        Assert.False(report.HasProblems);
+        Assert.True(options.Enabled);
+        Assert.Equal("https://push.example.org/", options.ActiveGateway?.ToString());
+    }
+
+    [Fact]
+    public void A_push_gateway_that_is_not_https_is_refused_and_one_left_over_while_off_is_named()
+    {
+        var (_, plain) = Read("""
+            { "notifications": { "enabled": true, "pushGatewayUrl": "http://push.example.org" } }
+            """);
+        Assert.Equal(ConfigurationSeverity.Error, Find(plain, "notifications.pushGatewayUrl").Severity);
+
+        var (_, leftOver) = Read("""
+            { "notifications": { "enabled": false, "pushGatewayUrl": "https://push.example.org" } }
+            """);
+        Assert.Equal(ConfigurationSeverity.Warning, Find(leftOver, "notifications.pushGatewayUrl").Severity);
+    }
+
+    [Fact]
     public void A_misspelled_setting_is_an_error_naming_what_it_was_meant_to_be()
     {
         var (_, report) = Read("""{ "voice": { "maxParticipants": 10 } }""");

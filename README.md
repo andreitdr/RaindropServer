@@ -15,7 +15,7 @@ Checked out side by side in one folder:
 
 | Project | What it is |
 |---|---|
-| **RaindropServer** (this repo) | The backend: accounts, roles, channels, messages, attachments, voice, push events, notifications (unread state, mutes, phone pushes through a [push gateway](docs/push-gateway.md)), and the MLS delivery service |
+| **RaindropServer** (this repo) | The backend: accounts, roles, channels, messages, attachments, voice, push events, notifications (off unless the owner turns them on: unread state, mutes, phone pushes through the owner's own [push gateway](docs/push-gateway.md)), and the MLS delivery service |
 | [`../RaindropCrypto`](../RaindropCrypto) | The end-to-end encryption core: Rust, MLS (RFC 9420) over OpenMLS. Runs on clients only — **this server never links it and never holds a private key** |
 | [`../RaindropClient`](../RaindropClient) | The Flutter app (macOS, Windows, Linux, iOS, Android), which compiles RaindropCrypto into itself |
 
@@ -35,8 +35,6 @@ Start with:
 - [Local development & Docker](docs/local-development-and-docker.md) — running the whole stack
 - [Deployment](docs/deployment.md) — `deploy.sh` over SSH, backups, rollback
 - [CI & releases](docs/ci-and-releases.md) — the GitHub Actions workflows
-
-[`CLAUDE.md`](CLAUDE.md) is the condensed guide for coding agents working in this repository.
 
 ## Quick start
 

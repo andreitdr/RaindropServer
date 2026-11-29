@@ -75,7 +75,7 @@ public sealed class PushDispatcher : BackgroundService, IServerEventHandler<Chan
         });
     }
 
-    private bool Enabled => _options.PushGatewayUrl is not null;
+    private bool Enabled => _options.ActiveGateway is not null;
 
     /// <inheritdoc />
     public Task HandleAsync(ServerEvent<ChannelMessage> serverEvent, CancellationToken cancellationToken)

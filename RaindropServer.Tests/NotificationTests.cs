@@ -15,10 +15,14 @@ namespace RaindropServer.Tests;
 /// </summary>
 public class NotificationTests
 {
-    private static Task<GrpcServer> StartAsync(IPushGateway? gateway = null) =>
+    private static Task<GrpcServer> StartAsync(IPushGateway? gateway = null, bool enabled = true) =>
         GrpcServer.StartAsync(
             channels: options => options.AllowPlaintextMessages = true,
-            notifications: options => options.PushGatewayUrl = new Uri("https://push.test/"),
+            notifications: options =>
+            {
+                options.Enabled = enabled;
+                options.PushGatewayUrl = new Uri("https://push.test/");
+            },
             pushGateway: gateway);
 
     private static string ReasonOf(RpcException exception) =>
@@ -489,5 +493,109 @@ public class NotificationTests
         var clear = await PushedAsync(gateway, sent => sent.Kind == PushKind.Clear);
         var json = JsonDocument.Parse(Open(key, clear.Payload)).RootElement;
         Assert.Equal(channel, json.GetProperty("clear").GetProperty("channelId").GetString());
+    }
+
+    // ── The owner's switch ───────────────────────────────────────────────────
+
+    [Fact]
+    public async Task With_notifications_off_nothing_is_kept_told_or_pushed()
+    {
+        var gateway = new RecordingGateway();
+        await using var server = await StartAsync(gateway, enabled: false);
+        var clients = Clients.Of(server);
+        var (alice, _) = await server.RegisterAsync();
+        var (bob, bobId) = await server.RegisterAsync();
+        var channel = await ChannelAsync(clients, alice);
+
+        var refused = await Assert.ThrowsAsync<RpcException>(async () =>
+            await clients.Notifications.GetNotificationStateAsync(new Proto.GetNotificationStateRequest(), GrpcServer.As(bob)));
+        Assert.Equal("notifications_disabled", ReasonOf(refused));
+
+        // Clients are not pointed at a gateway either.
+        var info = await new Proto.ServerService.ServerServiceClient(server.Channel)
+            .GetServerInfoAsync(new Proto.GetServerInfoRequest());
+        Assert.False(info.HasPushGatewayUrl);
+
+        await server.Services.GetRequiredService<IPushTargetStore>().SetAsync(new PushTargetRecord(
+            Guid.Parse(bobId), Guid.NewGuid(), PushPlatform.Fcm, "bob", RandomNumberGenerator.GetBytes(32), "tag", DateTime.UtcNow), default);
+        await SayAsync(clients, alice, channel, "hello");
+        await Task.Delay(300);
+
+        lock (gateway.Sent)
+            Assert.Empty(gateway.Sent);
+    }
+
+    [Fact]
+    public async Task With_notifications_on_clients_are_pointed_at_the_owners_gateway()
+    {
+        await using var server = await StartAsync();
+        var info = await new Proto.ServerService.ServerServiceClient(server.Channel)
+            .GetServerInfoAsync(new Proto.GetServerInfoRequest());
+        Assert.Equal("https://push.test/", info.PushGatewayUrl);
+    }
+
+    // ── The push gateway startup check ───────────────────────────────────────
+
+    private sealed class Answering(Func<HttpRequestMessage, HttpResponseMessage> answer) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) =>
+            Task.FromResult(answer(request));
+    }
+
+    private static async Task<RaindropServer.Configuration.ConfigurationReport> CheckAsync(
+        Func<HttpRequestMessage, HttpResponseMessage> answer, bool enabled = true, string? url = "https://push.test/")
+    {
+        var options = new NotificationOptions { Enabled = enabled, PushGatewayUrl = url is null ? null : new Uri(url) };
+        var report = new RaindropServer.Configuration.ConfigurationReport();
+        await new PushGatewayStartupCheck(options, () => new HttpClient(new Answering(answer))).CheckAsync(report, default);
+        return report;
+    }
+
+    private static HttpResponseMessage Health(string json) =>
+        new(System.Net.HttpStatusCode.OK) { Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json") };
+
+    [Fact]
+    public async Task The_startup_check_asks_the_gateways_health_and_passes_one_that_pushes_everywhere()
+    {
+        Uri? asked = null;
+        var report = await CheckAsync(request =>
+        {
+            asked = request.RequestUri;
+            return Health("""{"apns":true,"fcm":true}""");
+        });
+
+        Assert.Equal("https://push.test/v1/health", asked?.ToString());
+        Assert.False(report.HasProblems);
+    }
+
+    [Fact]
+    public async Task The_startup_check_warns_about_a_missing_provider_and_an_unreachable_gateway()
+    {
+        var androidOnly = await CheckAsync(_ => Health("""{"apns":false,"fcm":true}"""));
+        Assert.False(androidOnly.HasErrors);
+        Assert.Contains(androidOnly.Problems, problem => problem.Message.Contains("Android only"));
+
+        var unreachable = await CheckAsync(_ => throw new HttpRequestException("no route to host"));
+        Assert.False(unreachable.HasErrors);
+        Assert.True(unreachable.HasProblems);
+
+        var noGateway = await CheckAsync(_ => throw new InvalidOperationException("not asked"), url: null);
+        Assert.False(noGateway.HasErrors);
+        Assert.True(noGateway.HasProblems);
+    }
+
+    [Fact]
+    public async Task The_startup_check_fails_an_address_that_is_not_a_working_gateway()
+    {
+        Assert.True((await CheckAsync(_ => new HttpResponseMessage(System.Net.HttpStatusCode.NotFound))).HasErrors);
+        Assert.True((await CheckAsync(_ => Health("<html>hello</html>"))).HasErrors);
+        Assert.True((await CheckAsync(_ => Health("""{"apns":false,"fcm":false}"""))).HasErrors);
+    }
+
+    [Fact]
+    public async Task The_startup_check_asks_nothing_while_notifications_are_off()
+    {
+        var report = await CheckAsync(_ => throw new InvalidOperationException("not asked"), enabled: false);
+        Assert.False(report.HasProblems);
     }
 }

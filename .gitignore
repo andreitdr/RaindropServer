@@ -20,3 +20,6 @@ server-identity.key
 *.DS_Store
 # Rider / ReSharper per-user settings
 *.DotSettings.user
+
+# Where deploy.sh and push-setup.sh deploy to (written by deploy.sh on its first run).
+deploy.local.env

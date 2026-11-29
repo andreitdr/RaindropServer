@@ -39,7 +39,7 @@ public sealed class ServerGrpcService : Proto.ServerService.ServerServiceBase
             response.IdentityKey = Bytes(key);
         if (_identity.TlsBindingSignature is { } signature)
             response.TlsBindingSignature = Bytes(signature);
-        if (_notifications.PushGatewayUrl is { } gateway)
+        if (_notifications.ActiveGateway is { } gateway)
             response.PushGatewayUrl = gateway.ToString();
 
         return Task.FromResult(response);

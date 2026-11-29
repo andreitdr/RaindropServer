@@ -95,6 +95,9 @@ The event stream is bidirectional; `-d @` reads its frames from stdin:
 ```
 
 `ServerCli probe https://localhost:5001` prints a running server's handshake as `key=value` lines.
+`ServerCli check` validates `raindrop.json` and `RAINDROP_*` and runs every startup check (LiveKit,
+attachments, dashboard, push gateway) without starting anything, touching the database or the certificate;
+exit 0, or 1 on a problem.
 
 In the running CLI's console, `drivers` lists the installed database modules, `db` shows the active
 one, `fingerprint` prints the TLS fingerprint for clients to pin, `roles` lists the server's roles
@@ -130,8 +133,17 @@ it exports the committed `HEAD` (or `--ref`) with `git archive`, and RaindropPro
 beside it, builds the image on the server, restarts `server`, and checks — with `ServerCli probe` run
 inside the container — that the server's identity key did not change. `--dry-run` changes nothing, and
 deploying an older ref is the rollback. State (`data/`, `.env`) lives outside the build context on the
-server and is never touched. Phone pushes on the same host are `./push-setup.sh` (the gateway's credentials into `data/push`,
-its URL into `.env`), after which `deploy.sh` also starts the `pushgateway` service — see
+server and is never touched. Nothing about the target is built in: the first run asks for host, user and
+directory and remembers them in the git-ignored `deploy.local.env` (`--host`/`--user`/`--dir` and
+`DEPLOY_*` override). A server setup step (first deploy, first deploy after a release adds a question, or
+`--setup`; `--notifications on|off`, `--push-url <https url>|none` for scripts) asks whether to turn
+notifications on (default off; never-asked servers stay off without a terminal) and for the owner's own
+push gateway URL, and keeps the answers in the server's `.env` as `RAINDROP_NOTIFICATIONS_ENABLED` and
+`RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL`. Before replacing the running server it runs
+`docker compose run --rm --no-deps -T server check` on the new image and stops if that fails. Phone
+pushes on the same host are `./push-setup.sh` (the gateway's credentials into `data/push`; it no longer
+touches `.env`, the server setup owns the URL), after which `deploy.sh` also starts the `pushgateway`
+service — see
 [`docs/push-gateway.md`](docs/push-gateway.md#beside-the-server-on-the-owners-own-docker-host).
 
 ## Warnings are errors; no release with either
@@ -671,8 +683,15 @@ names exactly the granted sources, `UpdateParticipant` when that changes mid-cal
 `RaindropServer/Notifications/` keeps, per account and per server (servers are independent, and the
 server needs mutes to skip pushes), read markers, mutes and push targets, so every device of an account
 agrees on what is unread. Full reference: [`docs/notifications.md`](docs/notifications.md). Capability
-`notifications.v1` (`ServerIdentity.NotificationsCapability`; `ServerCli` advertises it and
-`history.around.v1`, `HistoryAroundCapability`). **Notifications never carry message text** — messages
+`notifications.v1` (`ServerIdentity.NotificationsCapability`; `ServerCli` advertises it only while
+`notifications.enabled` is on, and `history.around.v1`, `HistoryAroundCapability`, always).
+**Notifications are the owner's choice, off by default** (`NotificationOptions.Enabled`): off, the
+capability is absent, `NotificationService` refuses every call with `notifications_disabled`
+(`UNAVAILABLE`), nothing is stored or published (`OnMessageSentAsync` returns early), the handshake has no
+`push_gateway_url` and nothing is pushed (`NotificationOptions.ActiveGateway`); a `pushGatewayUrl` set
+while off is a configuration warning. `PushGatewayStartupCheck` (registered by `AddRaindropNotifications`)
+GETs `<url>v1/health` when on with a URL: unreachable or one provider missing is a warning, non-200, not a
+gateway or no provider an error; on without a URL a warning. **Notifications never carry message text** — messages
 are end-to-end encrypted, and that is a product decision.
 
 - `NotificationService` (rules) behind `NotificationGrpcService`. A marker is a `MessagePosition`
@@ -683,7 +702,7 @@ are end-to-end encrypted, and that is a product decision.
   `SetMute` takes a channel or the server (`NotificationScope.Server`, `Guid.Empty`) and an optional
   `until`. Changes go to the account's own streams only: `notifications.read_markers` and
   `notifications.mute`.
-- `RegisterPushTarget` needs a device-bound session and `notifications.pushGatewayUrl`.
+- `RegisterPushTarget` needs a device-bound session and `notifications.pushGatewayUrl` (and `notifications.enabled`).
   `PushDispatcher` is an `IServerEventHandler<ChannelMessage>` that queues and a `BackgroundService`
   that sends: to devices with no open event stream (`HasDeviceConnection`), whose account can see the
   channel, did not write the message, and has muted neither channel nor server. The payload is the
@@ -872,7 +891,7 @@ the caller may not see is `channel_not_found`, never forbidden. Uploads need `se
 `RAINDROP_TLS_CERTIFICATE_PATH`, `RAINDROP_TLS_CERTIFICATE_PASSWORD`, `RAINDROP_TLS_IDENTITY_KEY_PATH`,
 `RAINDROP_VOICE_PROVIDER`, `RAINDROP_VOICE_STARTUP_CHECK`, `RAINDROP_LIVEKIT_API_URL`, `RAINDROP_LIVEKIT_API_KEY`,
 `RAINDROP_LIVEKIT_API_SECRET`, `RAINDROP_LIVEKIT_ALLOW_WEAK_SECRET`, `RAINDROP_ATTACHMENTS_ENABLED`,
-`RAINDROP_ATTACHMENTS_PATH`, `RAINDROP_ATTACHMENTS_MAX_MB`, `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL`, `RAINDROP_DASHBOARD_ENABLED`,
+`RAINDROP_ATTACHMENTS_PATH`, `RAINDROP_ATTACHMENTS_MAX_MB`, `RAINDROP_NOTIFICATIONS_ENABLED`, `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL`, `RAINDROP_DASHBOARD_ENABLED`,
 `RAINDROP_DASHBOARD_URL`, `RAINDROP_DASHBOARD_ALLOWED_NETWORKS` (comma-separated CIDRs),
 `RAINDROP_DASHBOARD_CREDENTIALS_PATH`.
 
@@ -886,8 +905,8 @@ inline, `autoLoadMaximumMegabytes`). `AttachmentOptions.Validate` reports malfor
 `PNG`), an extension both allowed and blocked, a size override or preview for a type never accepted,
 and limits that contradict each other. See `docs/configuration.md#attachments`.
 
-The `notifications` section is `pushGatewayUrl` (the [push gateway](docs/push-gateway.md) phone pushes
-go through; null means no pushes, and it must be https unless loopback) and `pushTimeoutSeconds` (10).
+The `notifications` section is `enabled` (false: the owner's choice, see Notifications) and `pushGatewayUrl`
+(the owner's own [push gateway](docs/push-gateway.md) phone pushes go through; null means no pushes, and it must be https unless loopback) and `pushTimeoutSeconds` (10).
 The queue size and retry count are on `NotificationOptions` only. See `docs/configuration.md#notifications`.
 
 `database.wipeOnStartup` (`RAINDROP_DEV_WIPE_DATABASE`) is **development only**: when set, every

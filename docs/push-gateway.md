@@ -1,15 +1,20 @@
 # Push gateway
 
 `PushGateway/` is a small, stateless ASP.NET Core service that forwards push notifications to
-Apple's push service (APNs) and to Firebase Cloud Messaging (FCM). **The app publisher runs one;
-self-hosted server owners never do.**
+Apple's push service (APNs) and to Firebase Cloud Messaging (FCM). **A server pushes to phones only
+through the gateway its owner names** — on the owner's own domain — and only while the owner has turned
+notifications on ([Notifications](notifications.md#the-owners-switch)). Each server names its own, and
+clients register with whichever one the server they joined names; nothing about gateways is built into
+the app.
 
 ## Why it exists
 
-APNs and FCM only accept pushes signed with the credentials of the app that registered the device:
-the published app's `.p8` key and Firebase service account. Those cannot be handed to every person
-who hosts a Raindrop server. So, as with Matrix's Sygnal, one gateway holds them, and every Raindrop
-server sends its pushes through it.
+APNs and FCM only accept pushes signed with the credentials of the app that registered the device: the
+app's `.p8` key and Firebase service account. So the gateway that holds them can push only to builds of
+that app (the same Firebase project, the same Apple team and bundle id), and the server, which holds no
+such credentials, sends its pushes through the gateway instead, as Matrix servers do through Sygnal. An
+owner runs a gateway with the credentials of the app their members install, or names one they trust
+that has them.
 
 The gateway is built so that it learns almost nothing:
 
@@ -213,25 +218,40 @@ runs a `dotnet publish` of it on every push.
 
 ### Beside the server, on the owner's own Docker host
 
+This is for an owner who runs the gateway on the same Docker host as their server, on their own
+domain. The gateway holds the push credentials of the app the owner's members install, so it can push
+only to that app. The server uses it only while the owner has turned notifications on
+([Notifications](notifications.md#the-owners-switch)).
+
 `docker-compose.yml` has a `pushgateway` service in the opt-in `push` profile. It reads its settings
 from `data/push/gateway.env` and mounts `data/push` read-only at `/app/keys`, and publishes plain HTTP
 on port 5003 (`RAINDROP_GATEWAY_PUBLISH` to narrow it) for a reverse proxy to put TLS in front of.
-`push-setup.sh` does the whole setup from a Mac in one command:
+`push-setup.sh` sets up the gateway's credentials from a Mac. With no arguments it explains each step
+and asks, with links, for the Firebase service account and/or the APNs key (and team id, and whether
+the build is a sandbox one); the flags answer without asking:
 
 ```bash
-./push-setup.sh --url https://push.example.org/ --fcm-service-account ~/Downloads/<project>-firebase-adminsdk-….json
+./push-setup.sh --fcm-service-account ~/Downloads/<project>-firebase-adminsdk-….json
 ```
 
 ```bash
-./push-setup.sh --url https://push.example.org/ --apns-key ~/Downloads/AuthKey_ABCDE12345.p8 --apns-team-id TEAMID1234 --apns-sandbox
+./push-setup.sh --apns-key ~/Downloads/AuthKey_ABCDE12345.p8 --apns-team-id TEAMID1234 --apns-sandbox
 ```
 
-It checks the files, copies them into `data/push` (through a throwaway container, since Docker owns
-`data/`), writes `gateway.env` with a secret generated once and kept on every later run, keeps the
-provider a run leaves out as it was, and sets `RAINDROP_PUSH_GATEWAY_URL` in the server's `.env`.
-`deploy.sh` then starts the gateway whenever `data/push/gateway.env` exists, and hands the URL to the
-server as `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL` through the override it writes. What is left by
-hand: the DNS record and a reverse-proxy host for the URL, pointing at the host's port 5003.
+It reads where to go from `deploy.local.env` (written by `deploy.sh`), `DEPLOY_*` or `--host`, `--user`
+and `--dir`; nothing is built in. It checks the files, copies them into `data/push` (through a throwaway
+container, since Docker owns `data/`), writes `gateway.env` with a secret generated once and kept on
+every later run, and keeps the provider a run leaves out as it was. The iOS bundle id is read from
+`../RaindropClient`'s Xcode project when that is there, else asked for (`--apns-bundle-id`).
+
+It does **not** touch the server's `.env`: whether the server uses the gateway, and at which address, is
+the server's own setup. `push-setup.sh` ends by telling you to point a domain and a reverse proxy at the
+host's port 5003 (nginx proxy manager or Caddy, with a Let's Encrypt certificate), and then to run
+`./deploy.sh --setup`, which asks for the gateway's URL, checks that `<url>v1/health` answers as a
+gateway, and stores it as `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL` in the server's `.env`
+([Deploying](deployment.md#the-server-setup-notifications)). `deploy.sh` starts the gateway whenever
+`data/push/gateway.env` exists, and hands the URL to the server through the override it writes. At every
+start the server asks the same health endpoint ([Configuration](configuration.md#going-and-looking)).
 
 ## Code map
 

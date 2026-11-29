@@ -106,6 +106,9 @@ public static class ServiceCollectionExtensions
             sp => sp.GetRequiredService<NotificationCleanup>()));
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IRegistrationListener, ReadFloorOnRegistration>());
 
+        // Whether the gateway answers from here, found out at startup rather than from a silent phone.
+        services.AddStartupCheck<PushGatewayStartupCheck>();
+
         return services;
     }
 

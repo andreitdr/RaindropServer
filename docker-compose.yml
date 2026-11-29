@@ -58,6 +58,9 @@ services:
       # the first start prints a setup code — `docker compose logs server` shows it.
       RAINDROP_DASHBOARD_URL: https://0.0.0.0:5002
       RAINDROP_DASHBOARD_CREDENTIALS_PATH: /app/data/dashboard-account.json
+      # Notifications: off unless the owner turns them on (deploy.sh asks, and keeps the answer in .env).
+      # The owner's own push gateway, when there is one, is passed by the override deploy.sh writes.
+      RAINDROP_NOTIFICATIONS_ENABLED: ${RAINDROP_NOTIFICATIONS_ENABLED:-false}
     ports:
       - "${RAINDROP_PORT:-5001}:5001"
       # The dashboard. Publish it on one address to narrow who can reach it, e.g.

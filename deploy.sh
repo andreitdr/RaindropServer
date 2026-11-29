@@ -7,12 +7,21 @@
 #   ./deploy.sh --ref v1.0.2    # deploy any tag, branch or commit; deploying an older one is the rollback
 #   ./deploy.sh --dry-run       # check the server and show the plan, change nothing
 #   ./deploy.sh --yes           # skip the confirmation
+#   ./deploy.sh --setup         # go through the server's setup questions again (notifications)
 #
-# Where to (flags, or the environment variables in brackets):
-#   --host <address>   the server                      [DEPLOY_HOST, default 192.168.0.106]
-#   --user <name>      the SSH user                    [DEPLOY_USER, default andrei]
+# Where to (flags, or the environment variables in brackets). Nothing is assumed: the first run asks,
+# and remembers the answers in deploy.local.env beside this script (git-ignored), which push-setup.sh
+# reads too.
+#   --host <address>   the server's address or an ~/.ssh/config name       [DEPLOY_HOST]
+#   --user <name>      the SSH user, who must be allowed to run docker     [DEPLOY_USER]
 #   --dir <path>       the deploy directory there; relative paths start in that user's home
 #                                                      [DEPLOY_DIR, default raindrop]
+#
+# The server's setup. Asked on the first deploy, and on the first one after a release adds a question;
+# remembered in the server's .env afterwards and kept by every later deploy. --setup asks again. The
+# flags answer without asking (for scripts and --yes):
+#   --notifications on|off    unread state, mute and notifications; off unless turned on
+#   --push-url <https url>    the owner's own push gateway for phones; "none" for no phone pushes
 #
 # The wire protocol the server compiles comes from the sibling RaindropProto checkout:
 #   --proto-ref <ref>  the RaindropProto commit to build against        [default HEAD]
@@ -52,12 +61,23 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-HOST="${DEPLOY_HOST:-192.168.0.106}"
-SSH_USER="${DEPLOY_USER:-andrei}"
-REMOTE_DIR="${DEPLOY_DIR:-raindrop}"
+# Where to deploy: the environment, then what an earlier run remembered, then the flags below.
+LOCAL_SETTINGS="$ROOT_DIR/deploy.local.env"
+SAVED_HOST=""; SAVED_USER=""; SAVED_DIR=""
+if [ -f "$LOCAL_SETTINGS" ]; then
+    SAVED_HOST="$(sed -n 's/^DEPLOY_HOST=//p' "$LOCAL_SETTINGS" | tail -n 1)"
+    SAVED_USER="$(sed -n 's/^DEPLOY_USER=//p' "$LOCAL_SETTINGS" | tail -n 1)"
+    SAVED_DIR="$(sed -n 's/^DEPLOY_DIR=//p' "$LOCAL_SETTINGS" | tail -n 1)"
+fi
+HOST="${DEPLOY_HOST:-$SAVED_HOST}"
+SSH_USER="${DEPLOY_USER:-$SAVED_USER}"
+REMOTE_DIR="${DEPLOY_DIR:-${SAVED_DIR:-raindrop}}"
 REF="HEAD"
 DRY_RUN=false
 ASSUME_YES=false
+SETUP=false
+NOTIFICATIONS=""   # on|off from --notifications; empty: keep the server's, or ask
+PUSH_URL=""        # from --push-url; "none" for no phone pushes
 PROTO_REF="HEAD"
 PROTO_DIR="${DEPLOY_PROTO_DIR:-}"
 HEALTH_TIMEOUT=120   # seconds to wait for the new server to answer
@@ -73,10 +93,11 @@ usage() {
     cat <<EOF
 Usage: ./deploy.sh [--ref <tag|branch|commit>] [--dry-run] [--yes] [--host <address>] [--user <name>] [--dir <path>]
                    [--proto-ref <tag|branch|commit>] [--proto-dir <path>]
+                   [--setup] [--notifications on|off] [--push-url <https url>|none]
 
 Deploys the committed state of this repository (HEAD unless --ref says otherwise), built against the
 committed state of ../RaindropProto (HEAD unless --proto-ref says otherwise), to
-$SSH_USER@$HOST:$REMOTE_DIR. See the comment at the top of this file for what happens there.
+${SSH_USER:-<user>}@${HOST:-<host>}:$REMOTE_DIR. See the comment at the top of this file for what happens there.
 EOF
 }
 
@@ -92,10 +113,43 @@ while [ $# -gt 0 ]; do
         --proto-dir) value_of "$@"; PROTO_DIR="$2"; shift 2 ;;
         --dry-run) DRY_RUN=true; shift ;;
         --yes|-y)  ASSUME_YES=true; shift ;;
+        --setup)   SETUP=true; shift ;;
+        --notifications)
+            value_of "$@"
+            case "$2" in on|off) NOTIFICATIONS="$2" ;; *) die "--notifications takes on or off" ;; esac
+            shift 2 ;;
+        --push-url) value_of "$@"; PUSH_URL="$2"; shift 2 ;;
         -h|--help) usage; exit 0 ;;
         *)         die "unknown argument '$1' (try --help)" ;;
     esac
 done
+
+# ---- Where to: asked once, remembered ----------------------------------------------------------------
+
+ask() {  # ask <prompt> <default>: one line from the terminal, or the default when the answer is empty
+    local answer
+    read -r -p "$1${2:+ [$2]}: " answer
+    printf '%s' "${answer:-$2}"
+}
+
+if [ -z "$HOST" ] || [ -z "$SSH_USER" ]; then
+    [ -t 0 ] || die "where to deploy is not known yet: pass --host and --user (or DEPLOY_HOST and DEPLOY_USER) once"
+    cat <<'WHERE'
+
+Where should Raindrop run? This is asked once and remembered in deploy.local.env, next to this script.
+
+  The server is any Linux machine with Docker and the Compose plugin, reachable over SSH. The SSH user
+  must be allowed to run docker without sudo (sudo usermod -aG docker <user>, then log in again), and
+  should log in with a key rather than a password (ssh-copy-id <user>@<host>).
+    Docker Engine:   https://docs.docker.com/engine/install/
+    Compose plugin:  https://docs.docker.com/compose/install/linux/
+
+WHERE
+    [ -n "$HOST" ] || HOST="$(ask "The server's address (an IP, a host name, or an ~/.ssh/config name)" "")"
+    [ -n "$SSH_USER" ] || SSH_USER="$(ask "The SSH user on it" "")"
+    REMOTE_DIR="$(ask "The folder there to deploy into (relative to that user's home)" "$REMOTE_DIR")"
+    { [ -n "$HOST" ] && [ -n "$SSH_USER" ]; } || die "both the address and the user are needed"
+fi
 
 # Everything below ends up inside ssh command lines, so accept only plain values.
 REMOTE_DIR="${REMOTE_DIR#\~/}"
@@ -109,6 +163,21 @@ REMOTE_DIR="${REMOTE_DIR#\~/}"
 for tool in git ssh sed; do
     command -v "$tool" >/dev/null 2>&1 || die "'$tool' is required but was not found on this machine"
 done
+
+# Remembered for the next run (and for push-setup.sh) once they are known to be well formed.
+if [ "$HOST" != "$SAVED_HOST" ] || [ "$SSH_USER" != "$SAVED_USER" ] || [ "$REMOTE_DIR" != "${SAVED_DIR:-raindrop}" ]; then
+    printf '# Where deploy.sh and push-setup.sh deploy to. Written by deploy.sh; edit or delete freely.\nDEPLOY_HOST=%s\nDEPLOY_USER=%s\nDEPLOY_DIR=%s\n' \
+        "$HOST" "$SSH_USER" "$REMOTE_DIR" > "$LOCAL_SETTINGS"
+fi
+
+# The setup flags, checked before anything is touched.
+if [ -n "$PUSH_URL" ] && [ "$PUSH_URL" != none ]; then
+    [[ "$PUSH_URL" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]] \
+        || die "--push-url must be an https address such as https://push.example.org/, or none"
+    PUSH_URL="${PUSH_URL%/}/"
+    [ "$NOTIFICATIONS" != off ] || die "--push-url needs notifications on; it is not used while they are off"
+    NOTIFICATIONS=on
+fi
 
 # ---- What is being deployed --------------------------------------------------------------------------
 
@@ -200,6 +269,17 @@ env_value() {
 }
 
 rand_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+# set_env <name> <value>: sets one setting in .env (in the current directory), keeping everything else
+# and the file's mode. The values deploy.sh passes are checked plain words and URLs.
+set_env() {
+    local name="$1" value="$2"
+    if grep -q "^$name=" .env; then
+        sed -i "s#^$name=.*#$name=$value#" .env
+    else
+        printf '%s=%s\n' "$name" "$value" >> .env
+    fi
+}
 rand_b64() { head -c "$1" /dev/urandom | base64 | tr -d '\n'; }
 
 write_env() {
@@ -249,10 +329,10 @@ services:
       labels:
         raindrop.deploy: "true"   # lets deploy.sh clean up superseded images without touching others
 YAML
-    # Phones are pushed through the gateway .env names (push-setup.sh sets it). Added here rather than
+    # Phones are pushed through the gateway .env names (the setup asks for it). Added here rather than
     # in docker-compose.yml so a server without one is not handed an empty variable to warn about.
     local gateway
-    gateway="$(env_value RAINDROP_PUSH_GATEWAY_URL)"
+    gateway="$(env_value RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL)"
     if [ -n "$gateway" ]; then
         cat >> docker-compose.override.yml <<YAML
     environment:
@@ -290,11 +370,19 @@ mode_check() {
     printf 'port=%s\n' "${port:-5001}"
     printf 'running=%s\n' "$running"
     printf 'deployed=%s\n' "$(sed -n 's/^sha=//p' "$app/.deployed" 2>/dev/null | head -n 1)"
+    # The setup answers this server already has; empty when it was never asked. The older name for the
+    # push gateway, from before notifications could be switched off, still counts.
+    printf 'notifications=%s\n' "$(env_value RAINDROP_NOTIFICATIONS_ENABLED)"
+    local push
+    push="$(env_value RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL)"
+    printf 'push_url=%s\n' "${push:-$(env_value RAINDROP_PUSH_GATEWAY_URL)}"
 }
 
 mode_deploy() {
-    local sha="$1" node_ip="$2" proto_sha="$3"
+    local sha="$1" node_ip="$2" proto_sha="$3" notifications="$4" push_url="$5"
     need_docker
+    case "$notifications" in true|false) ;; *) die "notifications must be true or false, not '$notifications'" ;; esac
+    case "$push_url" in -|https://*) ;; *) die "the push gateway must be an https address, not '$push_url'" ;; esac
     case "$sha" in ""|*[!0-9a-f]*) die "'$sha' is not a commit id" ;; esac
     case "$proto_sha" in ""|*[!0-9a-f]*) die "'$proto_sha' is not a commit id" ;; esac
 
@@ -332,6 +420,14 @@ mode_deploy() {
         say "No .env yet: generating one with fresh passwords (mode 600)"
         write_env "$node_ip"
     fi
+
+    # The setup's answers, kept in .env so the next deploy keeps them without asking.
+    if ! grep -q '^# The server.s setup' .env; then
+        printf '\n# The server'"'"'s setup, answered when deploy.sh asked (./deploy.sh --setup asks again).\n' >> .env
+    fi
+    set_env RAINDROP_NOTIFICATIONS_ENABLED "$notifications"
+    set_env RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL "$([ "$push_url" = - ] && echo "" || echo "$push_url")"
+    sed -i '/^RAINDROP_PUSH_GATEWAY_URL=/d; /^# Where phones are pushed through (push-setup.sh)\.$/d' .env
 
     # Judge the new compose file against this server's .env before any live file is replaced.
     say "Checking the configuration"
@@ -385,6 +481,14 @@ mode_deploy() {
     docker compose run --rm -T --no-deps --user 0 --entrypoint sh server -c \
         'find /app/data \( ! -uid "$APP_UID" -o ! -gid "$APP_UID" \) -exec chown "$APP_UID:$APP_UID" {} +' >&2 \
         || warn "could not change the owner of data/server; if the server then cannot write its certificate and key, chown data/server to the container's user by hand"
+
+    # The whole configuration — raindrop.json's defaults, this .env, and everything they name that can
+    # be asked (the media server, the push gateway) — checked by the new image itself, before the
+    # running server is replaced. A configuration the new server would refuse stops the deploy here.
+    say "Checking the configuration with the new server (ServerCli check)"
+    if ! docker compose run --rm --no-deps -T server check >&2; then
+        die "the new server's configuration check failed (above). The running server was left alone. Fix $app/.env (or run ./deploy.sh --setup) and deploy again."
+    fi
 
     say "Starting the stack"
     docker compose up -d server
@@ -494,6 +598,172 @@ fi
 NODE_IP="127.0.0.1"
 if [[ "$HOST_ADDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then NODE_IP="$HOST_ADDR"; fi
 
+# ---- The server's setup -----------------------------------------------------------------------------
+#
+# Questions about what the server does, asked here rather than left to an edited .env: on the first
+# deploy, on the first one after a release adds a question, and whenever --setup asks for them again.
+# The answers go into the server's .env, so every later deploy keeps them without asking.
+
+# Where the docs live, for the links below: this repository's own on GitHub when origin is there, the
+# local files otherwise.
+DOCS="$ROOT_DIR/docs"
+ORIGIN="$(git -C "$ROOT_DIR" remote get-url origin 2>/dev/null || true)"
+if [[ "$ORIGIN" =~ github\.com[:/]([^/]+)/([^/.]+)(\.git)?$ ]]; then
+    DOCS="https://github.com/${BASH_REMATCH[1]}/${BASH_REMATCH[2]}/blob/main/docs"
+fi
+
+heading() { printf '\n\033[1m%s\033[0m\n\n' "$1"; }
+
+# Asks the push gateway at $1 how it is, from this machine. Prints what it found, and answers 0 when it
+# is a working gateway, 1 when it answered but is not one, 2 when it could not be reached.
+check_gateway() {
+    local url="$1" body code
+    command -v curl >/dev/null 2>&1 || { warn "curl is not installed here, so the gateway is not checked from this machine (the server checks it before it starts)"; return 0; }
+    body="$(curl -sS -m 10 -w '\n%{http_code}' "${url}v1/health" 2>&1)" || {
+        fail "could not reach ${url}v1/health from here: $(printf '%s' "$body" | tail -n 1)"
+        echo "    Check the DNS record for the domain, and that the reverse proxy in front of the gateway is running." >&2
+        return 2
+    }
+    code="$(printf '%s' "$body" | tail -n 1)"
+    body="$(printf '%s' "$body" | sed '$d')"
+    if [ "$code" = 522 ] || [ "$code" = 521 ]; then
+        fail "Cloudflare could not reach your server for that domain (error $code)."
+        echo "    The DNS record must be proxied and point at your server's PUBLIC address (not a LAN one like 192.168.x.x)," >&2
+        echo "    and your router must forward ports 80 and 443 to the reverse proxy." >&2
+        echo "    https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-5xx-errors/error-522/" >&2
+        return 2
+    fi
+    if [ "$code" != 200 ] || ! printf '%s' "$body" | grep -q '"fcm"'; then
+        fail "${url} answered (HTTP $code), but not as a Raindrop push gateway."
+        echo "    The reverse proxy for that domain must forward to the gateway: this server's port 5003 (docs/push-gateway.md)." >&2
+        return 1
+    fi
+    local apns=no fcm=no
+    printf '%s' "$body" | grep -q '"apns": *true' && apns=yes
+    printf '%s' "$body" | grep -q '"fcm": *true' && fcm=yes
+    if [ "$apns" = no ] && [ "$fcm" = no ]; then
+        fail "${url} is a push gateway, but it has no Apple or Google credentials yet, so it can push to nobody."
+        echo "    Give it a Firebase service account and/or an APNs key with ./push-setup.sh, then answer again." >&2
+        return 1
+    fi
+    ok "${url} is a push gateway: Android $([ "$fcm" = yes ] && echo yes || echo 'no (no Firebase service account)'), iPhone $([ "$apns" = yes ] && echo yes || echo 'no (no APNs key)')"
+    return 0
+}
+
+ask_notifications() {
+    heading "Notifications"
+    cat <<TEXT
+  Raindrop can keep each member's read state — the dots on servers and channels with something unread —
+  let members mute a channel or a whole server, and tell them about new messages: on their computer,
+  and on their phone while the app is running.
+
+  What this server then keeps, for every member: how far they have read in each channel, what they
+  muted, and, if you set up phone pushes below, an address for each of their phones. A notification
+  never says what was written: messages are end-to-end encrypted, so all the server knows, and all a
+  notification says, is who wrote in which channel.
+
+  It is your choice as this server's owner, and it is off unless you turn it on. While it is off,
+  members see no unread dots and no mute, and this server keeps none of the above.
+    How it works:  $DOCS/notifications.md
+
+TEXT
+    local answer
+    read -r -p "  Turn notifications on for this server? [y/N] " answer
+    case "$answer" in
+        y|Y|yes|YES) NOTIF=true ;;
+        *) NOTIF=false; PUSH="-"; return ;;
+    esac
+
+    heading "Phone pushes (optional)"
+    cat <<TEXT
+  A phone stops apps it is not showing, so to tell a phone about a message that arrives while Raindrop
+  is closed, this server has to push it through Apple (iPhones) or Google (Android). They take pushes
+  only when they are signed with the credentials of the app itself, so pushes go through a push
+  gateway: a small service, on a domain of your own, that holds those credentials. To have one:
+
+  1. The credentials, for the same app your members install (a gateway can push only to its own app):
+       Android: a Firebase project with the app added, and its service account's private key
+         https://firebase.google.com/docs/cloud-messaging
+         https://firebase.google.com/docs/admin/setup
+       iPhone: an APNs key, which needs a paid Apple Developer Program membership
+         https://developer.apple.com/documentation/usernotifications/establishing-a-token-based-connection-to-apns
+  2. The gateway itself: ./push-setup.sh puts it on this same server, beside Raindrop, from those
+     credentials, and the next deploy starts it.
+         $DOCS/push-gateway.md
+  3. A domain for it, such as push.example.org: a DNS record for your server's public address, and a
+     reverse proxy with an HTTPS certificate that forwards to this server's port 5003.
+         https://nginxproxymanager.com/guide/   or   https://caddyserver.com/docs/quick-starts/reverse-proxy
+         https://letsencrypt.org/getting-started/
+     Behind Cloudflare: make the record proxied, and point it at your public address, not a LAN one.
+
+  Leave this empty for no phone pushes: computers are told about messages either way, and phones while
+  the app is open. You can add a gateway later with ./deploy.sh --setup.
+
+TEXT
+    ask_push_url
+}
+
+# Asks for the gateway's address until it is a working one, or the owner chooses none.
+ask_push_url() {
+    local url choice
+    while true; do
+        read -r -p "  Your push gateway's address (https://...), or empty for none: " url
+        if [ -z "$url" ]; then PUSH="-"; return; fi
+        if ! [[ "$url" =~ ^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$ ]]; then
+            fail "That is not an https address. It looks like https://push.example.org/ — the gateway must have HTTPS."
+            continue
+        fi
+        url="${url%/}/"
+        echo
+        local found=0
+        if check_gateway "$url"; then found=0; else found=$?; fi
+        case "$found" in
+            0) PUSH="$url"; return ;;
+            2)
+                read -r -p "  [r]e-enter it, [k]eep it anyway (the server checks it again before it starts), or [n]o phone pushes? [r/k/n] " choice
+                case "$choice" in
+                    k|K) PUSH="$url"; return ;;
+                    n|N) PUSH="-"; return ;;
+                esac ;;
+            *)
+                read -r -p "  [r]e-enter it, or [n]o phone pushes? [r/n] " choice
+                case "$choice" in n|N) PUSH="-"; return ;; esac ;;
+        esac
+    done
+}
+
+CURRENT_NOTIF="$(state notifications)"
+CURRENT_PUSH="$(state push_url)"
+NOTIF="${CURRENT_NOTIF:-}"
+PUSH="${CURRENT_PUSH:--}"
+SETUP_SOURCE="kept"
+
+if [ -n "$NOTIFICATIONS" ]; then
+    # Answered by the flags.
+    SETUP_SOURCE="from the flags"
+    if [ "$NOTIFICATIONS" = off ]; then NOTIF=false; PUSH="-"; else NOTIF=true; fi
+    if [ "$PUSH_URL" = none ]; then
+        PUSH="-"
+    elif [ -n "$PUSH_URL" ]; then
+        check_gateway "$PUSH_URL" || die "--push-url $PUSH_URL is not a working push gateway (above); fix it, or pass --push-url none"
+        PUSH="$PUSH_URL"
+    elif [ "$NOTIF" = true ] && [ -z "$CURRENT_PUSH" ] && [ -t 0 ] && ! $ASSUME_YES; then
+        heading "Phone pushes (optional)"
+        ask_push_url
+    fi
+elif $SETUP || [ -z "$CURRENT_NOTIF" ]; then
+    if [ -t 0 ] && ! $ASSUME_YES; then
+        SETUP_SOURCE="answered now"
+        ask_notifications
+    else
+        # Nobody to ask: the default is off, which is what the server does without the setting anyway.
+        NOTIF="${CURRENT_NOTIF:-false}"
+        SETUP_SOURCE="not asked: no terminal, or --yes; ./deploy.sh --setup asks"
+    fi
+fi
+NOTIF="${NOTIF:-false}"
+[ "$NOTIF" = true ] || PUSH="-"
+
 # ---- The plan ----------------------------------------------------------------------------------------
 
 log "Plan"
@@ -519,6 +789,16 @@ else
     fi
 fi
 printf '  %-10s never touched\n' "data/"
+if [ "$NOTIF" = true ]; then
+    if [ "$PUSH" = - ]; then
+        printf '  %-10s on, without phone pushes (%s)\n' "notify" "$SETUP_SOURCE"
+    else
+        printf '  %-10s on, phone pushes through %s (%s)\n' "notify" "$PUSH" "$SETUP_SOURCE"
+    fi
+else
+    printf '  %-10s off (%s)\n' "notify" "$SETUP_SOURCE"
+fi
+printf '  %-10s ServerCli check, on the new image, before the running server is replaced\n' "checked by"
 
 if $DRY_RUN; then
     log "Dry run: nothing was changed on the server"
@@ -549,7 +829,7 @@ git -C "$PROTO_DIR" archive --format=tar.gz "$PROTO_SHA" \
         "d=$(sq "$REMOTE_DIR"); case \$d in /*) ;; *) d=\$HOME/\$d ;; esac; mkdir -p \"\$d/.incoming\" && cat > \"\$d/.incoming/proto-$PROTO_SHA.tar.gz\""
 
 log "Building and restarting on $HOST_ADDR"
-if ! run_remote deploy "$SHA" "$NODE_IP" "$PROTO_SHA"; then
+if ! run_remote deploy "$SHA" "$NODE_IP" "$PROTO_SHA" "$NOTIF" "$PUSH"; then
     fail "the deploy stopped on the server (see above). The running server was left alone unless the output reached 'Starting the stack'."
     exit 1
 fi

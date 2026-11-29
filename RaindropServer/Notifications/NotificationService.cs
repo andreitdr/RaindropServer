@@ -76,6 +76,7 @@ public sealed class NotificationService
     /// <summary>The caller's markers and mutes, for every text channel they can see.</summary>
     public async Task<NotificationStateResponse> GetStateAsync(UserSession session, CancellationToken cancellationToken)
     {
+        RequireEnabled();
         var userId = session.UserId;
         var (floor, markers) = await MarkersAsync(userId, cancellationToken);
         var mutes = await ActiveMutesAsync(userId, cancellationToken);
@@ -107,6 +108,7 @@ public sealed class NotificationService
     public async Task<ReadMarker> MarkChannelReadAsync(
         UserSession session, MarkChannelReadRequest request, CancellationToken cancellationToken)
     {
+        RequireEnabled();
         // Resolving is the visibility check too: a channel the caller cannot see is not found.
         var access = await _channelService.ResolveAsync(session.UserId, request.ChannelId, ChannelType.Text, cancellationToken);
 
@@ -126,6 +128,7 @@ public sealed class NotificationService
     /// <summary>Moves the caller's marker in every text channel they can see up to its newest message.</summary>
     public async Task<IReadOnlyList<ReadMarker>> MarkServerReadAsync(UserSession session, CancellationToken cancellationToken)
     {
+        RequireEnabled();
         var moved = new List<ReadMarker>();
 
         foreach (var channel in await VisibleTextChannelsAsync(session.UserId, cancellationToken))
@@ -149,6 +152,10 @@ public sealed class NotificationService
     /// </summary>
     internal async Task OnMessageSentAsync(ChannelMessage message, CancellationToken cancellationToken)
     {
+        // Off, nothing is kept: no marker moves, and nothing is published.
+        if (!_options.Enabled)
+            return;
+
         var marker = await AdvanceAsync(
             message.AuthorId, message.ChannelId, new MessagePosition(message.SentAtUtc, message.MessageId),
             message.SenderDeviceId, cancellationToken);
@@ -162,6 +169,7 @@ public sealed class NotificationService
     public async Task<MuteChange> SetMuteAsync(
         UserSession session, SetMuteRequest request, CancellationToken cancellationToken)
     {
+        RequireEnabled();
         if (request.ScopeId != NotificationScope.Server)
             await _channelService.ResolveAsync(session.UserId, request.ScopeId, null, cancellationToken);
 
@@ -187,10 +195,11 @@ public sealed class NotificationService
     public async Task RegisterPushTargetAsync(
         UserSession session, RegisterPushTargetRequest request, CancellationToken cancellationToken)
     {
+        RequireEnabled();
         if (session.DeviceId is not { } deviceId)
             throw ApiException.Forbidden("device_required", "Pushes go to a device: bind this session to one first.");
 
-        if (_options.PushGatewayUrl is null)
+        if (_options.ActiveGateway is null)
             throw ApiException.ServiceUnavailable("push_unavailable", "This server does not send pushes.");
 
         if (request.Platform is not { } platform
@@ -207,11 +216,20 @@ public sealed class NotificationService
     /// <summary>Stops pushing to the caller's device.</summary>
     public async Task UnregisterPushTargetAsync(UserSession session, CancellationToken cancellationToken)
     {
+        RequireEnabled();
         if (session.DeviceId is { } deviceId)
             await _targets.RemoveAsync(session.UserId, deviceId, cancellationToken);
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /// <summary>Refuses every call while the owner has notifications switched off.</summary>
+    private void RequireEnabled()
+    {
+        if (!_options.Enabled)
+            throw ApiException.ServiceUnavailable("notifications_disabled",
+                "This server's owner has not turned notifications on.");
+    }
 
     /// <summary>
     /// The account's mutes still in force, by scope. Ended ones are left in the store: they are

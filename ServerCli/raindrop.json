@@ -135,12 +135,17 @@
     }
   },
 
-  // Phone pushes. Self-hosted servers cannot hold the app's Apple and Google push credentials, so they
-  // go through a push gateway run by whoever publishes the app. Each push is encrypted to the phone it
-  // is for and says only who wrote in which channel, never what. Left out (or empty), this server does
-  // not push, and phones hear about messages only while the app is running. Also settable through
-  // RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL.
+  // Notifications: unread dots, mark as read, mute, and telling members about new messages. Off by
+  // default; it is the owner's choice whether members' read state and mutes are kept on this server.
+  // Every notification says only who wrote in which channel, never what (messages are end-to-end
+  // encrypted). Also settable through RAINDROP_NOTIFICATIONS_ENABLED.
+  //
+  // pushGatewayUrl is your own push gateway (docs/push-gateway.md), for pushing to phones whose app is
+  // closed. Leave it empty and phones hear about messages only while the app is running; desktops are
+  // told either way. Also settable through RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL. Check it with
+  // `ServerCli check`, which asks the gateway whether it answers from here.
   "notifications": {
+    "enabled": false,
     "pushGatewayUrl": "",
     "pushTimeoutSeconds": 10
   }

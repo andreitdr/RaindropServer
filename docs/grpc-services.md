@@ -238,6 +238,11 @@ Registers:
   somewhere else
 - `NotificationCleanup` as the handler for message, channel-deleted and member events and as an
   `IDeviceListener`, and `ReadFloorOnRegistration` as an `IRegistrationListener`
+- `PushGatewayStartupCheck`, an `IStartupCheck` that asks the gateway's health when notifications are on
+  with a URL
+
+With `NotificationOptions.Enabled` false (the default) the service refuses every call with
+`notifications_disabled` and nothing is stored or pushed.
 
 See [Notifications](notifications.md#what-is-registered). The stores come from the database module,
 so `AddRaindropDatabase` must also run.

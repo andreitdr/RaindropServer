@@ -58,7 +58,7 @@ public sealed class HttpPushGateway : IPushGateway, IDisposable
     public async Task<PushResult> SendAsync(
         PushTargetRecord target, byte[] payload, string collapseId, PushKind kind, CancellationToken cancellationToken)
     {
-        if (_options.PushGatewayUrl is not { } gateway)
+        if (_options.ActiveGateway is not { } gateway)
             return PushResult.Failed;
 
         var body = new PushRequest(

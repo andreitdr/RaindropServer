@@ -256,16 +256,24 @@ See [Notifications](notifications.md) for the model this configures.
 
 ```json
 "notifications": {
+  "enabled": false,
   "pushGatewayUrl": null,
   "pushTimeoutSeconds": 10
 }
 ```
 
+- `enabled` — whether this server keeps read markers and mutes, lets clients notify for its messages and
+  pushes to phones. **Off by default**: it is the owner's choice. Off, the server does not advertise
+  `notifications.v1`, `NotificationService` answers every call with `notifications_disabled`, nothing is
+  stored or published, and no push gateway is named in the handshake or used
+  ([Notifications](notifications.md#the-owners-switch)). `deploy.sh` asks the question and sets
+  `RAINDROP_NOTIFICATIONS_ENABLED` ([Deploying](deployment.md#the-server-setup-notifications)).
 - `pushGatewayUrl` — the [push gateway](push-gateway.md) this server sends phone pushes through, for
-  example `https://push.example.org`. Left out (`null`), the server sends no pushes: phones hear about
-  messages only while the app is running. It must be an `https` address (a loopback address may use
-  plain http); anything else is an error. Clients are told it in the handshake, and register only
-  with a gateway their app trusts.
+  example `https://push.example.org`: your own, on your own domain. Only used while `enabled` is true;
+  set while it is off, it is a warning and does nothing. Left out (`null`), the server sends no pushes:
+  phones hear about messages only while the app is running, which is a warning at startup too. It must be
+  an `https` address (a loopback address may use plain http); anything else is an error. Clients are told
+  it in the handshake, and register with it.
 - `pushTimeoutSeconds` — how long one call to the gateway may take before it counts as failed; 1 to 60
   seconds. The default is 10.
 
@@ -316,6 +324,7 @@ Used by the Docker container instead of editing `raindrop.json` directly:
 | `RAINDROP_ATTACHMENTS_ENABLED` | `attachments.enabled` |
 | `RAINDROP_ATTACHMENTS_PATH` | `attachments.storagePath` |
 | `RAINDROP_ATTACHMENTS_MAX_MB` | `attachments.maximumFileSizeMegabytes` (a whole number) |
+| `RAINDROP_NOTIFICATIONS_ENABLED` | `notifications.enabled` |
 | `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL` | `notifications.pushGatewayUrl` |
 | `RAINDROP_DASHBOARD_ENABLED` | `dashboard.enabled` |
 | `RAINDROP_DASHBOARD_URL` | `dashboard.url` — the Docker image sets `https://0.0.0.0:5002` |
@@ -354,7 +363,7 @@ find, naming each problem by the setting path it lives at):
 | `RoleOptions.Validate` | an `everyone` role seeded with permissions that administer the server |
 | `VoiceOptions.Validate` | call size, join grace and reconcile interval |
 | `LiveKitOptions.Validate` | the media server's address and credentials — see [Voice](voice.md#what-is-checked-at-startup) |
-| `NotificationOptions.Validate` | the push gateway's address (https) and the timeout |
+| `NotificationOptions.Validate` | the push gateway's address (https), the timeout, and a gateway set while notifications are off (a warning) |
 | `DashboardOptions.Validate` | the dashboard's address and allowed networks — see [Owner dashboard](dashboard.md#who-can-reach-it) |
 | `ServerHostOptions.Validate` | the listening addresses, extra listeners such as the dashboard's (https, on a port of their own), and the certificate against the names they promise |
 
@@ -382,8 +391,24 @@ away afterwards. The checks this build ships:
 - **the dashboard's account file** — when it exists, readable and holding an account; one that is not
   stops the server rather than refusing every sign-in
 
+- **the push gateway** — when notifications are on with a `pushGatewayUrl`,
+  [`PushGatewayStartupCheck`](../RaindropServer/Notifications/PushGatewayStartupCheck.cs) asks
+  `<url>v1/health` from this server. Unreachable is a warning; an answer that is not 200, is not a push
+  gateway, or shows no provider is an error; a gateway with only one of Apple and Google is a warning.
+  On with no URL is a warning too: phones are told only while the app runs
+
 A plugin adds its own with `services.AddStartupCheck<T>()`; a plugin's options validate themselves by
 taking a `ConfigurationReport` the same way the built-in ones do.
+
+### Checking without starting
+
+`ServerCli check` validates `raindrop.json` and the `RAINDROP_*` variables and runs every startup check
+above (the media server, the attachments folder, the dashboard, the push gateway), prints the same report
+and exits: 0 when the server would start without a problem, 1 when it would not. It starts nothing,
+opens no port and touches neither the database nor the certificate, so those two are still checked only
+as the server starts. `deploy.sh` runs it on the new image before replacing the running server
+([Deploying](deployment.md#what-a-deploy-does)). At startup the console also prints a `Notifications:`
+line: off, on without phone pushes, or on with the gateway's address.
 
 ## The owner console
 

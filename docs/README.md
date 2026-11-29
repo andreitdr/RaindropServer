@@ -41,7 +41,7 @@ same formats is [E2EE](e2ee.md).
 | [Attachments](attachments.md) | End-to-end encrypted files in messages: streamed, resumable uploads, what the owner's size and type rules are enforced on, storage, cleanup, previews, Attachment API |
 | [Voice](voice.md) | Voice channels: group calls on a LiveKit sidecar, mute/deafen, mute for everyone, camera video, screen sharing, the signalling relay, Voice API |
 | [Notifications](notifications.md) | Unread state and mutes kept per account on each server, synced to every device, and the encrypted pushes to phones with no open stream |
-| [Push gateway](push-gateway.md) | `PushGateway`, the small service the app publisher runs to forward pushes to APNs and FCM: why it exists, its HTTP API, configuration and rate limits |
+| [Push gateway](push-gateway.md) | `PushGateway`, the small service on the owner's own domain that forwards a server's pushes to APNs and FCM: why it exists, its HTTP API, configuration and rate limits |
 | [Events (push)](events.md) | The bidirectional `EventService.Connect` stream, heartbeats, every event, how a stream ends, and the publisher/transport/handler seams plugins build on |
 | [Database modules](database-modules.md) | `IDatabaseDriver`, the relational store family, schema, adding a driver |
 | [Configuration](configuration.md) | `raindrop.json`, environment variables, the owner console |
@@ -95,6 +95,6 @@ roadmap too ([RaindropCrypto](../../RaindropCrypto/docs/roadmap.md) ·
 [RaindropClient](../../RaindropClient/docs/roadmap.md)).
 
 If a change affects the API this server's only client speaks, it is a change to
-[RaindropProto](../../RaindropProto/CLAUDE.md) first; update the matching
+[RaindropProto](../../RaindropProto/docs/README.md) first; update the matching
 [RaindropClient doc](../../RaindropClient/docs/README.md) too. If it touches a crypto byte format,
 update [RaindropCrypto's wire contracts](../../RaindropCrypto/docs/wire-contracts.md) as well.
