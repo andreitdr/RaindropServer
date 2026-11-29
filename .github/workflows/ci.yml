@@ -55,6 +55,11 @@ jobs:
       - name: Compile
         run: dotnet build "$SOLUTION" -c Release --no-restore
 
+      # The push gateway ships on its own (release.yml packages it beside the server); publishing it
+      # here too catches a publish-only failure before a tag does.
+      - name: Publish push gateway
+        run: dotnet publish PushGateway/PushGateway.csproj -c Release --no-restore -o publish/PushGateway
+
   test:
     name: Test
     needs: build

@@ -18,6 +18,10 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RaindropServer.Grpc", "Rain
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "RaindropServer.Dashboard", "RaindropServer.Dashboard\RaindropServer.Dashboard.csproj", "{E5B68BCC-1345-41F9-8C27-45AB2555F3F7}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PushGateway", "PushGateway\PushGateway.csproj", "{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "PushGateway.Tests", "PushGateway.Tests\PushGateway.Tests.csproj", "{B2F1FD49-9234-48F5-B005-1AD33DB07C80}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -136,6 +140,30 @@ Global
 		{E5B68BCC-1345-41F9-8C27-45AB2555F3F7}.Release|x64.Build.0 = Release|Any CPU
 		{E5B68BCC-1345-41F9-8C27-45AB2555F3F7}.Release|x86.ActiveCfg = Release|Any CPU
 		{E5B68BCC-1345-41F9-8C27-45AB2555F3F7}.Release|x86.Build.0 = Release|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Debug|x64.Build.0 = Debug|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Debug|x86.Build.0 = Debug|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Release|Any CPU.Build.0 = Release|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Release|x64.ActiveCfg = Release|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Release|x64.Build.0 = Release|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Release|x86.ActiveCfg = Release|Any CPU
+		{412F6E62-041B-4AD5-B12D-CE8DA2E5A0F0}.Release|x86.Build.0 = Release|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Debug|x64.Build.0 = Debug|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Debug|x86.Build.0 = Debug|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Release|x64.ActiveCfg = Release|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Release|x64.Build.0 = Release|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Release|x86.ActiveCfg = Release|Any CPU
+		{B2F1FD49-9234-48F5-B005-1AD33DB07C80}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

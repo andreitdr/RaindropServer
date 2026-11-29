@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- The push gateway the app publisher runs: it holds the APNs and FCM credentials of the published
+       app, so self-hosted Raindrop servers never need them. Stateless, no database, standalone — it
+       references nothing else in this solution. See docs/push-gateway.md. -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <IsPackable>false</IsPackable>
+    <DockerDefaultTargetOS>Linux</DockerDefaultTargetOS>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="PushGateway.Tests" />
+  </ItemGroup>
+
+</Project>

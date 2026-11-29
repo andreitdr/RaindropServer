@@ -65,6 +65,20 @@ jobs:
             tar -czf "dist/$name.tar.gz" -C publish RaindropServer
           fi
 
+      # The push gateway the app publisher runs (docs/push-gateway.md), as its own archive. Self-hosted
+      # server owners never need it.
+      - name: Publish push gateway
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          dotnet publish PushGateway/PushGateway.csproj -c Release -r "${{ matrix.rid }}" --self-contained true \
+            -p:Version="$VERSION" -o publish/PushGateway
+          name="PushGateway-$VERSION-${{ matrix.rid }}"
+          if [ "${{ matrix.name }}" = "windows" ]; then
+            (cd publish && 7z a -tzip "$GITHUB_WORKSPACE/RaindropServer/dist/$name.zip" PushGateway)
+          else
+            tar -czf "dist/$name.tar.gz" -C publish PushGateway
+          fi
+
       - uses: actions/upload-artifact@v4
         with:
           name: package-${{ matrix.name }}
