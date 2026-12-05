@@ -62,6 +62,20 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
     protected internal virtual string ApplyRowLimit(string orderedSql, string parameterName) =>
         $"{orderedSql} LIMIT {parameterName}";
 
+    /// <summary>
+    /// Written straight after the table name in a <c>SELECT</c> that reads a row it is about to change,
+    /// inside a transaction, so a second writer waits for the first instead of reading a stale row. Empty
+    /// by default; SQL Server takes <c>WITH (UPDLOCK, HOLDLOCK)</c>, which also holds the key range of a
+    /// row that is not there yet.
+    /// </summary>
+    protected internal virtual string LockForUpdateTableHint => string.Empty;
+
+    /// <summary>
+    /// Appended to the same <c>SELECT</c>: PostgreSQL's <c>FOR UPDATE</c>. Empty by default — SQLite lets
+    /// one writer at a time into the whole file, so it needs neither.
+    /// </summary>
+    protected internal virtual string LockForUpdateSuffix => string.Empty;
+
     /// <inheritdoc />
     public IUserStore CreateUserStore(DatabaseOptions options) => new RelationalUserStore(this, options.ConnectionString);
 

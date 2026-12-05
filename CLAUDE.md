@@ -858,9 +858,16 @@ SQL Server rejects an untyped null for a `varbinary` column, where SQLite and Po
 (history forward from a cursor) and `FindLatestAsync` (the newest undeleted message, optionally leaving
 out one author's — what unread is measured against).
 
-The one statement that could not stay in that common subset is the row limit message history needs:
-SQLite and PostgreSQL take `LIMIT`, SQL Server wants `OFFSET … FETCH`. So it is asked of the driver
-through `ApplyRowLimit`, which SQL Server overrides and the others inherit.
+Two things could not stay in that common subset. The row limit message history needs: SQLite and
+PostgreSQL take `LIMIT`, SQL Server wants `OFFSET … FETCH`, so it is asked of the driver through
+`ApplyRowLimit`, which SQL Server overrides and the others inherit. And locking a row read to be
+changed in the same transaction: under READ COMMITTED a plain `SELECT` locks nothing, so two writers
+can both read the old row and the later write loses (read markers moved backwards on PostgreSQL and
+SQL Server until CI first ran them there). `LockForUpdateTableHint` (SQL Server's
+`WITH (UPDLOCK, HOLDLOCK)`, which also covers a row not there yet) and `LockForUpdateSuffix`
+(PostgreSQL's `FOR UPDATE`) go into such a `SELECT`; SQLite needs neither, since one writer at a time
+holds the file. A store that inserts when it found no row must still retry the duplicate key PostgreSQL
+lets through (`RelationalReadMarkerStore.AdvanceAsync`).
 
 Adding a driver: derive from `RelationalDatabaseDriver`, override `CreateConnection` and
 `SchemaStatements` (as `protected override` — the base declares them `protected internal`), and give

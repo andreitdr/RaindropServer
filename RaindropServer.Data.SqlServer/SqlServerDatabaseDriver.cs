@@ -41,6 +41,12 @@ public sealed class SqlServerDatabaseDriver : RelationalDatabaseDriver
         $"{orderedSql} OFFSET 0 ROWS FETCH NEXT {parameterName} ROWS ONLY";
 
     /// <summary>
+    /// An update lock, held to the end of the transaction and over the key range, so a second writer
+    /// waits — even for a row that does not exist yet.
+    /// </summary>
+    protected override string LockForUpdateTableHint => " WITH (UPDLOCK, HOLDLOCK)";
+
+    /// <summary>
     /// The baseline schema: frozen. Change the schema with a new migration in
     /// <see cref="SchemaMigrations.All"/> instead of editing these statements.
     /// </summary>

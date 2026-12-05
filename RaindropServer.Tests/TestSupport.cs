@@ -45,9 +45,28 @@ public static class TestDatabases
             _ => Environment.GetEnvironmentVariable("RAINDROP_TEST_SQLSERVER")!
         };
         var options = new DatabaseOptions { Provider = provider, ConnectionString = connection };
+
+        if (provider == "sqlite")
+        {
+            await PrepareAsync(driver, options);
+        }
+        else
+        {
+            // The shared databases are prepared once per run: tests start in parallel, and a fresh
+            // database given the same CREATE TABLE IF NOT EXISTS from many connections at once fails
+            // on PostgreSQL's catalog and SQL Server's index names.
+            await SharedSchemas.GetOrAdd(provider, _ => new Lazy<Task>(() => PrepareAsync(driver, options))).Value;
+        }
+
+        return (driver, options);
+    }
+
+    private static readonly System.Collections.Concurrent.ConcurrentDictionary<string, Lazy<Task>> SharedSchemas = new();
+
+    private static async Task PrepareAsync(IDatabaseDriver driver, DatabaseOptions options)
+    {
         await driver.EnsureSchemaAsync(options, CancellationToken.None);
         await driver.MigrateSchemaAsync(options, CancellationToken.None);
-        return (driver, options);
     }
 }
 

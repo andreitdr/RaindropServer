@@ -62,6 +62,21 @@ SQLite and PostgreSQL take `LIMIT`, SQL Server wants `OFFSET … FETCH`. It's as
 through `ApplyRowLimit`, which `RaindropServer.Data.SqlServer` overrides and the other two inherit
 unchanged.
 
+The other is locking a row that a transaction reads in order to change it. Under READ COMMITTED, the
+default on PostgreSQL and SQL Server, a plain `SELECT` takes no lock, so two writers can both read the
+old row and the later write wins even when it is older — which is how read markers moved backwards
+there before CI first ran the store tests on those databases. A read-then-write `SELECT` puts the
+driver's `LockForUpdateTableHint` straight after the table name (SQL Server: `WITH (UPDLOCK, HOLDLOCK)`,
+which also holds the key range of a row that does not exist yet) and its `LockForUpdateSuffix` at the
+end (PostgreSQL: `FOR UPDATE`). SQLite needs neither: one writer at a time holds the whole file. A row
+that is not there yet cannot be locked on PostgreSQL, so a store that inserts when it found none retries
+once the duplicate key tells it another writer got there first (`RelationalReadMarkerStore.AdvanceAsync`).
+
+The store tests prepare the shared PostgreSQL and SQL Server test databases once per run
+(`TestDatabases.OpenAsync`): many tests start at once, and a fresh database given the same
+`CREATE TABLE IF NOT EXISTS` from many connections at the same moment fails on PostgreSQL's catalog and
+on SQL Server's index names.
+
 ### The three shipped drivers
 
 | Driver | Assembly | Connection string example |

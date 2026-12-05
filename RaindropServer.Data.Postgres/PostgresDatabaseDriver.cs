@@ -29,6 +29,9 @@ public sealed class PostgresDatabaseDriver : RelationalDatabaseDriver
     protected override void BindTimestamp(DbParameter parameter, DateTime utc) =>
         parameter.Value = DateTime.SpecifyKind(utc, DateTimeKind.Utc);
 
+    /// <summary>Under READ COMMITTED a plain read takes no lock; this makes a second writer wait.</summary>
+    protected override string LockForUpdateSuffix => " FOR UPDATE";
+
     /// <summary>
     /// The baseline schema: frozen. Change the schema with a new migration in
     /// <see cref="SchemaMigrations.All"/> instead of editing these statements.

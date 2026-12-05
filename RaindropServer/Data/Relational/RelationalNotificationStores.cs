@@ -25,15 +25,35 @@ internal sealed class RelationalReadMarkerStore : RelationalStore, IReadMarkerSt
             Read,
             cancellationToken);
 
-    public Task<ReadMarkerChange> AdvanceAsync(ReadMarkerRecord marker, CancellationToken cancellationToken) =>
-        // Read and written in one transaction, so two devices marking the same channel at once cannot
-        // move it back: whichever writes second sees the first's position and keeps the later one.
+    public async Task<ReadMarkerChange> AdvanceAsync(ReadMarkerRecord marker, CancellationToken cancellationToken)
+    {
+        // Two devices marking a channel for the first time can both find no row; the second insert then
+        // fails on the key, and asking again finds the first one's row to compare against.
+        for (var attempt = 1; ; attempt++)
+        {
+            var sawNoRow = false;
+            try
+            {
+                return await AdvanceOnceAsync(marker, () => sawNoRow = true, cancellationToken);
+            }
+            catch (DbException) when (sawNoRow && attempt < 3)
+            {
+            }
+        }
+    }
+
+    private Task<ReadMarkerChange> AdvanceOnceAsync(
+        ReadMarkerRecord marker, Action noRow, CancellationToken cancellationToken) =>
+        // Read and written in one transaction, with the row locked as it is read (where the database
+        // needs telling), so two devices marking the same channel at once cannot move it back: whichever
+        // writes second waits for the first, sees its position and keeps the later one.
         InTransactionAsync(async (connection, transaction) =>
         {
             ReadMarkerRecord? current = null;
 
             await using (var select = Command(connection, transaction,
-                             $"SELECT {Columns} FROM {Table} WHERE user_id = @user_id AND channel_id = @channel_id"))
+                             $"SELECT {Columns} FROM {Table}{Driver.LockForUpdateTableHint} " +
+                             $"WHERE user_id = @user_id AND channel_id = @channel_id{Driver.LockForUpdateSuffix}"))
             {
                 AddValue(select, "@user_id", marker.UserId.ToString());
                 AddValue(select, "@channel_id", marker.ChannelId.ToString());
@@ -45,6 +65,9 @@ internal sealed class RelationalReadMarkerStore : RelationalStore, IReadMarkerSt
 
             if (current is not null && current.Position >= marker.Position)
                 return new ReadMarkerChange(current, current);
+
+            if (current is null)
+                noRow();
 
             var sql = current is null
                 ? $"INSERT INTO {Table} ({Columns}) VALUES (@user_id, @channel_id, @read_at, @read_message_id, @updated_at)"
