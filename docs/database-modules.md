@@ -72,6 +72,10 @@ end (PostgreSQL: `FOR UPDATE`). SQLite needs neither: one writer at a time holds
 that is not there yet cannot be locked on PostgreSQL, so a store that inserts when it found none retries
 once the duplicate key tells it another writer got there first (`RelationalReadMarkerStore.AdvanceAsync`).
 
+On SQL Server the locked row must also be looked up with parameters of the key columns' own type
+(`varchar`, `DbType.AnsiString`): an `nvarchar` parameter converts the column, locks a range of keys
+instead of one, and racing writers deadlock.
+
 The store tests prepare the shared PostgreSQL and SQL Server test databases once per run
 (`TestDatabases.OpenAsync`): many tests start at once, and a fresh database given the same
 `CREATE TABLE IF NOT EXISTS` from many connections at the same moment fails on PostgreSQL's catalog and

@@ -1,3 +1,4 @@
+using System.Data;
 using System.Data.Common;
 using RaindropServer.Notifications;
 
@@ -55,8 +56,8 @@ internal sealed class RelationalReadMarkerStore : RelationalStore, IReadMarkerSt
                              $"SELECT {Columns} FROM {Table}{Driver.LockForUpdateTableHint} " +
                              $"WHERE user_id = @user_id AND channel_id = @channel_id{Driver.LockForUpdateSuffix}"))
             {
-                AddValue(select, "@user_id", marker.UserId.ToString());
-                AddValue(select, "@channel_id", marker.ChannelId.ToString());
+                AddKey(select, "@user_id", marker.UserId);
+                AddKey(select, "@channel_id", marker.ChannelId);
 
                 await using var reader = await select.ExecuteReaderAsync(cancellationToken);
                 if (await reader.ReadAsync(cancellationToken))
@@ -75,8 +76,8 @@ internal sealed class RelationalReadMarkerStore : RelationalStore, IReadMarkerSt
                   "WHERE user_id = @user_id AND channel_id = @channel_id";
 
             await using var write = Command(connection, transaction, sql);
-            AddValue(write, "@user_id", marker.UserId.ToString());
-            AddValue(write, "@channel_id", marker.ChannelId.ToString());
+            AddKey(write, "@user_id", marker.UserId);
+            AddKey(write, "@channel_id", marker.ChannelId);
             AddTimestamp(write, "@read_at", marker.Position.SentAtUtc);
             AddValue(write, "@read_message_id", marker.Position.MessageId?.ToString());
             AddTimestamp(write, "@updated_at", marker.UpdatedAtUtc);
@@ -94,6 +95,21 @@ internal sealed class RelationalReadMarkerStore : RelationalStore, IReadMarkerSt
         ExecuteAsync($"DELETE FROM {Table} WHERE user_id = @user_id",
             command => AddValue(command, "@user_id", userId.ToString()),
             cancellationToken);
+
+    /// <summary>
+    /// A key column's value, typed as the <c>varchar</c> the column is. SQL Server otherwise gets
+    /// <c>nvarchar</c>, converts the column to compare it, and the locking read above then locks a range
+    /// of keys rather than one, which deadlocks racing devices.
+    /// </summary>
+    private static void AddKey(DbCommand command, string name, Guid value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.DbType = DbType.AnsiString;
+        parameter.Size = 36;
+        parameter.Value = value.ToString();
+        command.Parameters.Add(parameter);
+    }
 
     private static DbCommand Command(DbConnection connection, DbTransaction transaction, string sql)
     {
