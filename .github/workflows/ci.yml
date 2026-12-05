@@ -64,6 +64,32 @@ jobs:
     name: Test
     needs: build
     runs-on: ubuntu-latest
+    # The store and migration tests run on SQLite always, and on these two when RAINDROP_TEST_POSTGRES /
+    # RAINDROP_TEST_SQLSERVER name them, so every schema migration is applied on all three databases the
+    # server supports before a release. Throwaway containers: the passwords guard nothing.
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: raindrop
+          POSTGRES_PASSWORD: ci-only-postgres
+          POSTGRES_DB: raindrop_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U raindrop -d raindrop_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      sqlserver:
+        image: mcr.microsoft.com/mssql/server:2022-latest
+        env:
+          ACCEPT_EULA: "Y"
+          MSSQL_SA_PASSWORD: Ci-Only-Sql-Server-1
+          MSSQL_PID: Developer
+        ports:
+          - 1433:1433
+        options: >-
+          --health-cmd "/opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Ci-Only-Sql-Server-1 -Q 'SELECT 1' -b -o /dev/null"
+          --health-interval 10s --health-timeout 5s --health-retries 20
     # The workspace mirrors the local layout: <workspace>/RaindropServer next to <workspace>/RaindropProto.
     defaults:
       run:
@@ -82,7 +108,16 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      - name: Create the SQL Server test database
+        run: >-
+          docker exec ${{ job.services.sqlserver.id }}
+          /opt/mssql-tools18/bin/sqlcmd -C -S localhost -U sa -P Ci-Only-Sql-Server-1 -b
+          -Q "IF DB_ID('raindrop_test') IS NULL CREATE DATABASE raindrop_test"
+
       - name: Test
+        env:
+          RAINDROP_TEST_POSTGRES: Host=localhost;Port=5432;Database=raindrop_test;Username=raindrop;Password=ci-only-postgres
+          RAINDROP_TEST_SQLSERVER: Server=localhost,1433;Database=raindrop_test;User Id=sa;Password=Ci-Only-Sql-Server-1;TrustServerCertificate=True
         run: dotnet test "$SOLUTION" -c Release --logger "trx;LogFileName=results.trx" --results-directory test-results
 
       - name: Upload test results

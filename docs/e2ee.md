@@ -198,9 +198,10 @@ Pairings last `DeviceLinkLifetime` (5 min) and at most `MaximumOpenPairings` (10
 carried is opaque: the pairing code commits to the offer, the approval is sealed to the new device. Any
 member who guessed a pairing id could at worst stop that pairing completing.
 
-**Rate limit.** `Security/RequestThrottle`: `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot` and `StartPairing`
-are limited to `AnonymousRequestsPerMinute` (60) per remote address, a fixed one-minute window in memory;
-beyond it, `rate_limited` (`RESOURCE_EXHAUSTED`). `TakePairingApproval` is polled and is not counted.
+**Rate limit.** `Security/RequestThrottle`: `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot`,
+`StartPairing`, `Register`, `Login`, `Rejoin`, `CheckUsername` and `GetUserStatus` share one limit of
+`AnonymousRequestsPerMinute` (60) per remote address, a fixed one-minute window in memory; beyond it,
+`rate_limited` (`RESOURCE_EXHAUSTED`) with a `google.rpc.RetryInfo` giving the time left in the window. `TakePairingApproval` is polled and is not counted.
 Everybody behind one address shares the limit.
 
 An identity reset or an erased account deletes the vault, the authenticator and any recovery waits
@@ -365,7 +366,10 @@ so a key package is wrapped with wire format `key_package`, not bare.
   - for every Welcome delivered
   - for every device claimed or welcomed
 
-  Somebody who loses access stops receiving the group's traffic **immediately**.
+  Somebody who loses access stops receiving the group's traffic **immediately**. A member a moderator
+  [kicked or banned](members.md#removing-members-kick-and-ban) is not active, so the roster leaves them out
+  and the policy grants them nothing: `member.left` triggers a reconcile, and the members commit them out of
+  every channel's group, with no per-channel `BanFromGroup` needed.
 - **Removal is the members' job.** The server cannot change a group. When roles, memberships or
   devices change, or a member joins or leaves, `GroupMembershipReconciler` sends
   `e2ee.group.reconcile` to every group's members. They compare the tree with `groups/roster` (every

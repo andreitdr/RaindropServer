@@ -28,7 +28,13 @@
     // How long a device recovered with the recovery words, but with no authenticator code, waits
     // before it is let in. The person's other devices are told and can cancel. 0 lets nobody in
     // without a code.
-    "recoveryWaitDays": 7
+    "recoveryWaitDays": 7,
+    // Who may join: "open" (anyone who can reach the server) or "invite" (a new account needs an invite
+    // code from a member with the create_invites permission, or from the console's `invite`). Members who
+    // left come back without one. RAINDROP_REGISTRATION overrides this.
+    "registration": "open",
+    // The longest a moderator may kick somebody for (kick_members); anything longer is a ban (ban_members).
+    "maximumKickDays": 30
   },
 
   // Messages are end-to-end encrypted; the server stores ciphertext it cannot
@@ -46,6 +52,20 @@
   "roles": {
     "defaultMemberPermissions": [ "view_channel", "send_messages", "attach_files", "create_channels", "connect", "speak", "video", "screen_share" ],
     "firstMemberBecomesOwner": true
+  },
+
+  // How often callers may call. Before signing in, per address: registering, signing in, recovery and
+  // pairing share anonymousRequestsPerMinute. After, per account (every device of it together), per kind
+  // of call: burst calls in a row, then perMinute a minute. 0 for perMinute lifts that limit. The
+  // defaults are far above what a person does; they stop runaway clients and floods.
+  // RAINDROP_RATE_LIMITS_ENABLED overrides enabled.
+  "rateLimits": {
+    "enabled": true,
+    "anonymousRequestsPerMinute": 60,
+    "messages": { "burst": 30, "perMinute": 120 },
+    "uploads": { "burst": 20, "perMinute": 60 },
+    "changes": { "burst": 15, "perMinute": 30 },
+    "default": { "burst": 300, "perMinute": 1200 }
   },
 
   // Files members add to messages. They are end-to-end encrypted like the messages themselves: the

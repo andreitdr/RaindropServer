@@ -17,6 +17,7 @@ public sealed class UserService
     private readonly IReadOnlyList<IRegistrationListener> _listeners;
     private readonly IReadOnlyList<ISessionListener> _sessionListeners;
     private readonly IReadOnlyList<ILeaveGuard> _leaveGuards;
+    private readonly IReadOnlyList<IAdmissionPolicy> _admission;
     private readonly TimeProvider _time;
 
     public UserService(
@@ -28,7 +29,8 @@ public sealed class UserService
         IEnumerable<IRegistrationListener>? listeners = null,
         IEnumerable<ISessionListener>? sessionListeners = null,
         TimeProvider? time = null,
-        IEnumerable<ILeaveGuard>? leaveGuards = null)
+        IEnumerable<ILeaveGuard>? leaveGuards = null,
+        IEnumerable<IAdmissionPolicy>? admission = null)
     {
         _store = store;
         _hasher = hasher;
@@ -38,6 +40,7 @@ public sealed class UserService
         _listeners = listeners?.ToList() ?? [];
         _sessionListeners = sessionListeners?.ToList() ?? [];
         _leaveGuards = leaveGuards?.ToList() ?? [];
+        _admission = admission?.ToList() ?? [];
         _time = time ?? TimeProvider.System;
     }
 
@@ -119,10 +122,17 @@ public sealed class UserService
             case UserStatus.LeftDataPreserved:
                 throw ApiException.Conflict("account_preserved",
                     "This UUID left the server with its data preserved. Rejoin with your old password instead.");
+
+            case UserStatus.Removed:
+                // Still out: say so. Out no longer: the account is there to rejoin.
+                await AdmitAsync(request.UserId, AdmissionKind.Returning, null, cancellationToken);
+                throw ApiException.Conflict("account_preserved",
+                    "This UUID already has an account on this server. Rejoin with your old password instead.");
         }
 
         var normalized = UsernamePolicy.Normalize(username);
         await RequireUsernameFreeAsync(normalized, cancellationToken);
+        await AdmitAsync(request.UserId, AdmissionKind.NewAccount, request.InviteCode, cancellationToken);
 
         var now = UtcNow;
         var user = new UserRecord
@@ -159,8 +169,12 @@ public sealed class UserService
             ? await _store.FindByIdAsync(id, cancellationToken)
             : await _store.FindByUsernameAsync(UsernamePolicy.Normalize(request.Username!), cancellationToken);
 
+        // A removed account whose removal is in force is told so; past it, it rejoins like a preserved one.
+        if (user is { Status: UserStatus.Removed } removed)
+            await AdmitAsync(removed.UserId, AdmissionKind.Returning, null, cancellationToken);
+
         // A preserved account is the one failure worth naming: the client has to be told to rejoin.
-        if (user?.Status == UserStatus.LeftDataPreserved)
+        if (user?.Status is UserStatus.LeftDataPreserved or UserStatus.Removed)
             throw ApiException.Forbidden("account_left",
                 "This account left the server. Rejoin to restore it.");
 
@@ -204,6 +218,8 @@ public sealed class UserService
         if (user.PasswordHash is null || !_hasher.Verify(request.Password ?? string.Empty, user.PasswordHash))
             throw ApiException.Unauthorized("invalid_credentials", "The password is incorrect.");
 
+        await AdmitAsync(user.UserId, AdmissionKind.Returning, null, cancellationToken);
+
         var now = UtcNow;
         var rejoined = user with
         {
@@ -229,17 +245,19 @@ public sealed class UserService
     /// Creates an account that has no password: whoever holds a device key the account's identity key
     /// certified is its owner. Same rules as <see cref="RegisterAsync"/> otherwise.
     /// </summary>
-    public async Task<UserRecord> RegisterForDeviceAsync(Guid userId, string? username, CancellationToken cancellationToken)
+    public async Task<UserRecord> RegisterForDeviceAsync(
+        Guid userId, string? username, CancellationToken cancellationToken, string? inviteCode = null)
     {
         RequireUserId(userId);
         var validated = UsernamePolicy.Validate(username);
 
         var existing = await _store.FindByIdAsync(userId, cancellationToken);
-        if (existing is { Status: UserStatus.Active or UserStatus.LeftDataPreserved })
+        if (existing is { Status: UserStatus.Active or UserStatus.LeftDataPreserved or UserStatus.Removed })
             throw ApiException.Conflict("already_registered", "This UUID already has an account on this server.");
 
         var normalized = UsernamePolicy.Normalize(validated);
         await RequireUsernameFreeAsync(normalized, cancellationToken);
+        await AdmitAsync(userId, AdmissionKind.NewAccount, inviteCode, cancellationToken);
 
         var now = UtcNow;
         var user = new UserRecord
@@ -263,17 +281,29 @@ public sealed class UserService
         return user;
     }
 
-    /// <summary>Brings back an account that left with its data preserved, for a device that proved it is the owner's.</summary>
+    /// <summary>
+    /// Brings back an account that left with its data preserved, or whose removal has ended, for a
+    /// device that proved it is the owner's. A removal still in force is refused (<see cref="IAdmissionPolicy"/>).
+    /// </summary>
     public async Task<UserRecord> RejoinForDeviceAsync(UserRecord user, CancellationToken cancellationToken)
     {
-        if (user.Status != UserStatus.LeftDataPreserved)
+        if (user.Status is not (UserStatus.LeftDataPreserved or UserStatus.Removed))
             return user;
+
+        await AdmitAsync(user.UserId, AdmissionKind.Returning, null, cancellationToken);
 
         var rejoined = user with { Status = UserStatus.Active, LeftAtUtc = null, DataExpiresAtUtc = null };
         await _store.UpdateAsync(rejoined, cancellationToken);
         await _events.PublishAsync(ServerEventTypes.MemberJoined, new MemberEvent(rejoined.UserId, rejoined.Username));
         return rejoined;
     }
+
+    /// <summary>
+    /// Refuses, as <see cref="RejoinForDeviceAsync"/> would, an account that may not come back yet —
+    /// asked before anything is added to it, so a removed member cannot even register a new device.
+    /// </summary>
+    public Task CheckReturningAsync(Guid userId, CancellationToken cancellationToken) =>
+        AdmitAsync(userId, AdmissionKind.Returning, null, cancellationToken);
 
     /// <summary>Opens a session that is bound to <paramref name="deviceId"/> from the start.</summary>
     public async Task<SessionResponse> OpenDeviceSessionAsync(UserRecord user, Guid deviceId, CancellationToken cancellationToken)
@@ -413,12 +443,20 @@ public sealed class UserService
         _sessions.RemoveAllForUser(user.UserId);
 
         await AnnounceSessionsChangedAsync(user.UserId, cancellationToken);
-        await _events.PublishAsync(ServerEventTypes.MemberLeft, new MemberEvent(left.UserId, left.Username));
+        await _events.PublishAsync(ServerEventTypes.MemberLeft, new MemberEvent(left.UserId, left.Username, MemberLeftReasons.Left));
 
         return response;
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /// <summary>Asks every <see cref="IAdmissionPolicy"/>; any of them may refuse by throwing.</summary>
+    private async Task AdmitAsync(Guid userId, AdmissionKind kind, string? inviteCode, CancellationToken cancellationToken)
+    {
+        var request = new AdmissionRequest(userId, kind, string.IsNullOrWhiteSpace(inviteCode) ? null : inviteCode);
+        foreach (var policy in _admission)
+            await policy.AdmitAsync(request, cancellationToken);
+    }
 
     /// <summary>
     /// Tells everything that wanted to know about a new member — the roles subsystem, which may hand
@@ -527,12 +565,14 @@ public static class StateNames
     public const string Active = "active";
     public const string LeftPreserved = "left_preserved";
     public const string Erased = "erased";
+    public const string Removed = "removed";
 
     public static string Of(UserStatus status) => status switch
     {
         UserStatus.Active => Active,
         UserStatus.LeftDataPreserved => LeftPreserved,
         UserStatus.Erased => Erased,
+        UserStatus.Removed => Removed,
         _ => throw new ArgumentOutOfRangeException(nameof(status), status, "Unknown user status.")
     };
 }

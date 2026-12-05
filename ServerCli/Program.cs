@@ -11,9 +11,12 @@ using RaindropServer.Channels.Voice;
 using RaindropServer.Configuration;
 using RaindropServer.Dashboard;
 using RaindropServer.Data;
+using RaindropServer.Data.Migrations;
+using RaindropServer.Data.Relational;
 using RaindropServer.E2ee;
 using RaindropServer.Events;
 using RaindropServer.Grpc;
+using RaindropServer.Members;
 using RaindropServer.Roles;
 using RaindropServer.Security;
 using RaindropServer.Users;
@@ -42,6 +45,12 @@ config.Validate(report);
 if (!PrintProblems(report, "raindrop.json"))
     return 1;
 
+// `ServerCli migrate --script` prints the SQL that would bring the configured database up to this build's
+// schema version, and changes nothing — for an owner whose database schema is changed by somebody else
+// (database.autoCreateSchema off). With the setting on, the server applies the migrations itself at start.
+if (args is ["migrate", "--script"])
+    return await PrintMigrationScriptAsync(config);
+
 // ── 2. Configure services ────────────────────────────────────────────────────
 // AddRaindropServer brings in the whole domain; AddRaindropGrpc serves it — every client talks to this
 // server through the raindrop.v1 gRPC services (the RaindropProto repo). AddRaindropDatabase enables one
@@ -58,7 +67,7 @@ try
 
     services.AddRaindropServer(config.ApplyTo, config.ApplyTo, config.ApplyTo,
         configureVoice: config.ApplyTo, configureAttachments: config.ApplyTo, configureE2ee: config.ApplyTo,
-        configureNotifications: config.ApplyTo);
+        configureNotifications: config.ApplyTo, configureRateLimits: config.ApplyTo);
     services.AddRaindropGrpc();
 
     // Which build this is and when it started — the owner's dashboard shows both; clients never see them.
@@ -249,6 +258,7 @@ var voiceState = server.Services.GetRequiredService<IVoiceStateStore>();
 var channelStore = server.Services.GetRequiredService<IChannelStore>();
 var userStore = server.Services.GetRequiredService<IUserStore>();
 var claims = server.Services.GetRequiredService<AccountClaimService>();
+var moderation = server.Services.GetRequiredService<ModerationService>();
 
 // ── 7. Main thread: the server owner's console ───────────────────────────────
 // The server runs independently; use this loop for your own CLI commands.
@@ -278,7 +288,7 @@ while (true)
 
         case "help":
             Console.WriteLine("  drivers                  list the installed database modules");
-            Console.WriteLine("  db                       show which database this server is using");
+            Console.WriteLine("  db                       show which database this server is using, and its schema version");
             Console.WriteLine("  fingerprint              show the TLS and identity fingerprints clients pin");
             Console.WriteLine("  roles                    list this server's roles and what they grant");
             Console.WriteLine("  grant <user> <role>      give a member a role");
@@ -286,6 +296,13 @@ while (true)
             Console.WriteLine("  reclaim <user>           let a member who lost everything take their account back");
             Console.WriteLine("  reclaims                 list the claim codes waiting to be used");
             Console.WriteLine("  reclaim-cancel <user>    withdraw a member's claim code");
+            Console.WriteLine("  kick <user> <time>       remove a member for a while, e.g. kick alice 2h (m, h, d or w)");
+            Console.WriteLine("  ban <user> [reason]      remove a member until you lift it");
+            Console.WriteLine("  unban <user>             lift a member's kick or ban");
+            Console.WriteLine("  bans                     list the kicks and bans in force");
+            Console.WriteLine("  invite [uses] [days]     make an invite code, optionally for so many people or days");
+            Console.WriteLine("  invites                  list the invites that still work");
+            Console.WriteLine("  invite-revoke <id>       withdraw an invite");
             Console.WriteLine("  dashboard                show where the owner's dashboard is, and its setup code if it needs one");
             Console.WriteLine("  dashboard-reset          forget the dashboard's password and issue a new setup code");
             Console.WriteLine("  events                   show how many clients are listening for events");
@@ -315,6 +332,30 @@ while (true)
 
         case "reclaim-cancel":
             await CancelClaimAsync(words);
+            break;
+
+        case "kick" or "ban":
+            await RemoveMemberAsync(words);
+            break;
+
+        case "unban":
+            await UnbanAsync(words);
+            break;
+
+        case "bans":
+            await PrintBansAsync();
+            break;
+
+        case "invite":
+            await CreateInviteAsync(words);
+            break;
+
+        case "invites":
+            await PrintInvitesAsync();
+            break;
+
+        case "invite-revoke":
+            await RevokeInviteAsync(words);
             break;
 
         case "dashboard":
@@ -359,6 +400,7 @@ while (true)
 
         case "db":
             Console.WriteLine($"  provider:  {config.Database.Provider}");
+            await PrintSchemaVersionAsync();
             Console.WriteLine($"  retention: {config.Users.DataRetentionDays} days after a user leaves");
             break;
 
@@ -679,5 +721,226 @@ async Task WaitForStopSignalAsync()
     {
         context.Cancel = true;
         stopping.TrySetResult();
+    }
+}
+
+// Kicks (for a while) or bans (until lifted) a member, after a 'yes': their sessions end at once.
+async Task RemoveMemberAsync(string[] words)
+{
+    var kick = words[0].Equals("kick", StringComparison.OrdinalIgnoreCase);
+    if (words.Length < 2 || (kick && words.Length != 3))
+    {
+        Console.WriteLine(kick ? "  Usage: kick <user> <time>, e.g. kick alice 2h (m, h, d or w)" : "  Usage: ban <user> [reason]");
+        return;
+    }
+
+    DateTime? until = null;
+    if (kick)
+    {
+        if (ParseDuration(words[2]) is not { } length)
+        {
+            Console.WriteLine($"  '{words[2]}' is not a length of time; try 30m, 2h, 3d or 1w.");
+            return;
+        }
+
+        until = DateTime.UtcNow + length;
+    }
+
+    var user = await userStore.FindByUsernameAsync(words[1].Trim().ToLowerInvariant(), CancellationToken.None);
+    if (user is null)
+    {
+        Console.WriteLine($"  There is no member called '{words[1]}'.");
+        return;
+    }
+
+    Console.Write(kick
+        ? $"  Remove {user.Username} until {until:yyyy-MM-dd HH:mm} UTC? Type 'yes': "
+        : $"  Ban {user.Username} until you lift it? Type 'yes': ");
+    if (!string.Equals(Console.ReadLine()?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
+    {
+        Console.WriteLine("  Nothing was changed.");
+        return;
+    }
+
+    try
+    {
+        var reason = kick || words.Length < 3 ? null : string.Join(' ', words[2..]);
+        await moderation.RemoveFromConsoleAsync(
+            user.UserId, kick ? RemovalKind.Kick : RemovalKind.Ban, until, reason, CancellationToken.None);
+        Console.WriteLine(kick ? $"  {user.Username} is removed until {until:yyyy-MM-dd HH:mm} UTC." : $"  {user.Username} is banned.");
+    }
+    catch (Exception ex) when (ex is ApiException or DbException)
+    {
+        Console.WriteLine($"  {ex.Message}");
+    }
+}
+
+async Task UnbanAsync(string[] words)
+{
+    if (words.Length != 2)
+    {
+        Console.WriteLine("  Usage: unban <user>");
+        return;
+    }
+
+    var user = await userStore.FindByUsernameAsync(words[1].Trim().ToLowerInvariant(), CancellationToken.None);
+    Console.WriteLine(user is not null && await moderation.UnbanFromConsoleAsync(user.UserId, CancellationToken.None)
+        ? $"  {user.Username} may come back."
+        : $"  '{words[1]}' is not kicked or banned.");
+}
+
+async Task PrintBansAsync()
+{
+    var bans = await moderation.ListBansFromConsoleAsync(CancellationToken.None);
+    if (bans.Count == 0)
+    {
+        Console.WriteLine("  nobody is kicked or banned");
+        return;
+    }
+
+    foreach (var (ban, username) in bans)
+    {
+        var name = username ?? ban.UserId.ToString();
+        var lasts = ban.UntilUtc is { } until ? $"kicked until {until:yyyy-MM-dd HH:mm} UTC" : "banned";
+        Console.WriteLine($"  {name}  {lasts}{(ban.Reason is { } reason ? $"  ({reason})" : "")}");
+    }
+}
+
+async Task CreateInviteAsync(string[] words)
+{
+    int? uses = null;
+    DateTime? expires = null;
+
+    if (words.Length > 1)
+    {
+        if (!int.TryParse(words[1], out var parsedUses) || parsedUses < 1)
+        {
+            Console.WriteLine("  Usage: invite [uses] [days] — uses at least 1, days more than 0");
+            return;
+        }
+
+        uses = parsedUses;
+    }
+
+    if (words.Length > 2)
+    {
+        if (!double.TryParse(words[2], System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var days) || days <= 0)
+        {
+            Console.WriteLine("  Usage: invite [uses] [days] — uses at least 1, days more than 0");
+            return;
+        }
+
+        expires = DateTime.UtcNow.AddDays(days);
+    }
+
+    var created = await moderation.CreateInviteFromConsoleAsync(uses, expires, CancellationToken.None);
+    Console.WriteLine($"  code: {created.Code}");
+    Console.WriteLine("  Give it to the person joining; it is not shown again. " +
+                      $"{(uses is null ? "Any number of people" : $"{uses} person(s)")} may join with it" +
+                      $"{(expires is null ? "" : $", until {expires:yyyy-MM-dd HH:mm} UTC")}.");
+}
+
+async Task PrintInvitesAsync()
+{
+    var invites = await moderation.ListInvitesFromConsoleAsync(CancellationToken.None);
+    if (invites.Count == 0)
+    {
+        Console.WriteLine("  no invites work right now");
+        return;
+    }
+
+    foreach (var invite in invites)
+    {
+        var uses = invite.MaxUses is { } max ? $"{invite.Uses}/{max} used" : $"{invite.Uses} used";
+        var expires = invite.ExpiresAtUtc is { } at ? $", until {at:yyyy-MM-dd HH:mm} UTC" : "";
+        Console.WriteLine($"  {invite.InviteId}  {uses}{expires}");
+    }
+}
+
+async Task RevokeInviteAsync(string[] words)
+{
+    if (words.Length != 2 || !Guid.TryParse(words[1], out var inviteId))
+    {
+        Console.WriteLine("  Usage: invite-revoke <id> (the id 'invites' lists)");
+        return;
+    }
+
+    Console.WriteLine(await moderation.RevokeInviteFromConsoleAsync(inviteId, CancellationToken.None)
+        ? "  The invite no longer works."
+        : "  No invite that still works has that id.");
+}
+
+// "30m", "2h", "3d", "1w" — the lengths a kick is given at the console.
+static TimeSpan? ParseDuration(string text)
+{
+    text = text.Trim().ToLowerInvariant();
+    if (text.Length < 2 || !double.TryParse(text[..^1], System.Globalization.NumberStyles.Float,
+            System.Globalization.CultureInfo.InvariantCulture, out var amount) || amount <= 0)
+        return null;
+
+    return text[^1] switch
+    {
+        'm' => TimeSpan.FromMinutes(amount),
+        'h' => TimeSpan.FromHours(amount),
+        'd' => TimeSpan.FromDays(amount),
+        'w' => TimeSpan.FromDays(amount * 7),
+        _ => null
+    };
+}
+
+// The schema version line of the console's `db` command.
+async Task PrintSchemaVersionAsync()
+{
+    var options = server.Services.GetRequiredService<DatabaseOptions>();
+    var driver = server.Services.GetRequiredService<IDatabaseDriver>();
+    try
+    {
+        var status = await driver.GetSchemaStatusAsync(options, CancellationToken.None);
+        Console.WriteLine(status.Pending.Count == 0
+            ? $"  schema:    version {status.CurrentVersion} (current)"
+            : $"  schema:    version {status.CurrentVersion}, {status.Pending.Count} migration(s) pending");
+    }
+    catch (DbException ex)
+    {
+        Console.WriteLine($"  schema:    could not be read ({ex.Message})");
+    }
+}
+
+// `ServerCli migrate --script`: the pending migrations' SQL for the configured database, on stdout.
+static async Task<int> PrintMigrationScriptAsync(ServerConfig config)
+{
+    var options = new DatabaseOptions();
+    config.ApplyTo(options);
+
+    try
+    {
+        if (DatabaseDriverRegistry.Resolve(options.Provider) is not RelationalDatabaseDriver driver)
+        {
+            Console.Error.WriteLine($"The '{options.Provider}' database module has no SQL to print.");
+            return 1;
+        }
+
+        var status = await driver.GetSchemaStatusAsync(options, CancellationToken.None);
+        if (status.IsNewerThanServer)
+        {
+            Console.Error.WriteLine(
+                $"The database is at schema version {status.CurrentVersion}, newer than this build knows ({status.LatestVersion}).");
+            return 1;
+        }
+
+        if (status.Pending.Count == 0)
+        {
+            Console.Error.WriteLine($"The database is already at schema version {status.CurrentVersion}; there is nothing to apply.");
+            return 0;
+        }
+
+        Console.Write(driver.MigrationScript(status));
+        return 0;
+    }
+    catch (Exception ex) when (ex is InvalidOperationException or DbException or NotSupportedException)
+    {
+        Console.Error.WriteLine($"Cannot read the database's schema version: {ex.Message}");
+        return 1;
     }
 }

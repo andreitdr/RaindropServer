@@ -44,7 +44,8 @@ public record LookupUserRequest(Guid UserId);
 /// <param name="UserId">The GUID the client generated for this server.</param>
 /// <param name="Username">The username to claim; must be unused on this server.</param>
 /// <param name="Password">The password that will guard this UUID from now on.</param>
-public record RegisterRequest(Guid UserId, string Username, string Password);
+/// <param name="InviteCode">An invite code, needed when the server's registration is invite-only.</param>
+public record RegisterRequest(Guid UserId, string Username, string Password, string? InviteCode = null);
 
 /// <param name="UserId">The UUID to log in as. Optional if <paramref name="Username"/> is given.</param>
 /// <param name="Username">An alternative to <paramref name="UserId"/> for clients that lost their UUID.</param>

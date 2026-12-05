@@ -125,7 +125,16 @@ public class DeviceAuthTests
                 : null;
     }
 
-    private static async Task<Setup> CreateAsync(TimeSpan? recoveryWait = null)
+    /// <summary>An admission policy a test opens and closes.</summary>
+    private sealed class Gate : IAdmissionPolicy
+    {
+        public Func<AdmissionRequest, string?> Refuse { get; set; } = _ => null;
+
+        public Task AdmitAsync(AdmissionRequest request, CancellationToken cancellationToken) =>
+            Refuse(request) is { } code ? throw ApiException.Forbidden(code, "Not now.") : Task.CompletedTask;
+    }
+
+    private static async Task<Setup> CreateAsync(TimeSpan? recoveryWait = null, IAdmissionPolicy? admission = null)
     {
         var (driver, options) = await TestDatabases.OpenAsync("sqlite");
         var users = driver.CreateUserStore(options);
@@ -144,7 +153,8 @@ public class DeviceAuthTests
         var devices = new DeviceService(
             deviceStore, driver.CreateKeyBackupStore(options), users, new Pbkdf2PasswordHasher(1_000), sessions,
             new InMemoryDeviceLinkRelay(e2ee), events, e2ee, deviceListeners: [security]);
-        var accounts = new UserService(users, new Pbkdf2PasswordHasher(1_000), sessions, userOptions, events);
+        var accounts = new UserService(users, new Pbkdf2PasswordHasher(1_000), sessions, userOptions, events,
+            admission: admission is null ? null : [admission]);
         var identity = new ServerIdentity(ServerIdentity.CurrentProtocolVersion, null, ServerKey);
         var claims = new AccountClaimService(users, e2ee, clock);
 
@@ -173,6 +183,39 @@ public class DeviceAuthTests
         var account = await setup.Users.FindByIdAsync(phone.Owner.UserId, default);
         Assert.Equal(UserStatus.Active, account!.Status);
         Assert.Null(account.PasswordHash);
+    }
+
+    [Fact]
+    public async Task A_removed_member_signs_in_with_no_device_until_the_door_opens_again()
+    {
+        var gate = new Gate();
+        var setup = await CreateAsync(admission: gate);
+        var person = new TestIdentity();
+        var phone = person.NewDevice();
+        await setup.SignInAsync(phone, Name());
+
+        var account = await setup.Users.FindByIdAsync(person.UserId, default);
+        await setup.Users.UpdateAsync(account! with { Status = UserStatus.Removed }, default);
+        gate.Refuse = request => request.Kind == AdmissionKind.Returning ? "banned" : null;
+
+        Assert.Equal("banned", await RefusalAsync(() => setup.SignInAsync(phone, withCertificate: false)));
+
+        // Refused before anything is added to the account, a new device included.
+        Assert.Equal("banned", await RefusalAsync(() => setup.SignInAsync(person.NewDevice())));
+
+        gate.Refuse = _ => null;
+        await setup.SignInAsync(phone, withCertificate: false);
+        Assert.Equal(UserStatus.Active, (await setup.Users.FindByIdAsync(person.UserId, default))!.Status);
+    }
+
+    [Fact]
+    public async Task A_new_account_the_door_refuses_is_never_written()
+    {
+        var setup = await CreateAsync(admission: new Gate { Refuse = _ => "invite_required" });
+        var phone = new TestIdentity().NewDevice();
+
+        Assert.Equal("invite_required", await RefusalAsync(() => setup.SignInAsync(phone, Name())));
+        Assert.Null(await setup.Users.FindByIdAsync(phone.Owner.UserId, default));
     }
 
     [Fact]

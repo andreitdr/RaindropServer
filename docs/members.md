@@ -1,8 +1,9 @@
 # Members
 
-Domain code: [`RaindropServer/Members/`](../RaindropServer/Members/). Wire surface: a single RPC,
-`raindrop.v1.MemberService/ListMembers` ([`members.proto`](../../RaindropProto/raindrop/v1/members.proto)),
-served by [`MemberGrpcService`](../RaindropServer.Grpc/Services/AccountServices.cs).
+Domain code: [`RaindropServer/Members/`](../RaindropServer/Members/). Wire surface:
+`raindrop.v1.MemberService` ([`members.proto`](../../RaindropProto/raindrop/v1/members.proto)): the roster
+(`ListMembers`), and removing members and inviting new ones (below), served by
+[`MemberGrpcService`](../RaindropServer.Grpc/Services/AccountServices.cs).
 
 ## The roster is not a table
 
@@ -67,17 +68,97 @@ enough to need paging here needs presence to live somewhere queryable first.
 ## Naming trap: `presence` is not `state`
 
 A member's `presence` (`online`/`offline`) is not their `state`. `state` (`active`, `left_preserved`,
-`erased`) is the membership lifecycle from [Users](users.md); `presence` is only whether they are
-around right now, listening on an event stream. **Members who have left do not appear in the roster at all**, regardless of
-`presence`.
+`erased`, `removed`) is the membership lifecycle from [Users](users.md); `presence` is only whether they are
+around right now, listening on an event stream. **Members who have left, or were removed, do not appear in the
+roster at all**, regardless of `presence`.
+
+## Removing members: kick and ban
+
+[`ModerationService`](../RaindropServer/Members/ModerationService.cs) lets a moderator put someone out of the
+server. It is server-wide, not per channel: for a channel-level ban from an MLS group see
+[E2EE](e2ee.md).
+
+- **Kick** (`RemovalKind.KICK`) needs `kick_members` and an `until`: the member is out until then, at most
+  `users.maximumKickDays` ahead (30 by default, see [Configuration](configuration.md#users)).
+- **Ban** (`RemovalKind.BAN`) needs `ban_members` and no `until`: it holds until someone lifts it
+  (`UnbanMember`). An optional `reason` (up to 500 characters) is kept with it.
+- **Who may be removed.** Nobody removes themselves, anyone holding the owner role, or anyone whose role
+  permissions are not a subset of the caller's (`cannot_remove_member`). It generalises the admin-mute rule
+  in [Voice](voice.md) and "nobody hands out what they do not hold" in
+  [Roles & permissions](roles-and-permissions.md).
+- **The ban row.** One per account, in `raindrop_server_bans`; removing again replaces it.
+- **What happens to an active member** (only if they were `Active`): the account becomes `Removed` (it keeps
+  its username and data, with no expiry sweep), their [event streams](events.md#how-a-stream-ends) end with
+  `removed_from_server`, their sessions end, session listeners are told, and `member.left` is published with
+  `reason` `kicked` or `banned`. `RolePermissionResolver` grants a non-active member nothing, and the roster
+  leaves them out. `GroupMembershipReconciler` then has the members commit them out of every channel's MLS
+  group, so no per-channel `BanFromGroup` is needed. Their devices are kept, so an unban needs no re-pairing.
+- **Someone who already left** (data preserved or erased) can still be banned: their state is unchanged and
+  the ban row alone keeps them out. Preserved data still expires on time.
+- **Coming back.** The ban row is checked by UUID whatever the account's state, so an erased account cannot
+  register again around a ban (`banned`; for a kick `ErrorInfo.metadata["until"]` is its end, ISO-8601 UTC). An
+  expired kick is deleted lazily and the member returns as normal. See
+  [Admission](#admission-who-may-join).
+- **The console and the dashboard** use the `*FromConsoleAsync` twins, which skip the permission checks but keep
+  every other rule. The console has `kick`, `ban`, `unban` and `bans`; see
+  [Dashboard](dashboard.md#removing-members-and-invites).
+
+Known limit: someone banned can make a new identity. On an invite-only server that needs a new invite, which is
+the real defence.
+
+## Invites
+
+Invites are how an invite-only server (`users.registration` `invite`) lets people in. They need
+`create_invites`.
+
+- **Codes** ([`InviteCodes`](../RaindropServer/Members/InviteCodes.cs)): 16 characters of Crockford base32 in
+  groups of four, such as `7K3M-QX2R-9TBD-W4HN` (80 bits). The server stores only the SHA-256 hex of the
+  *normalised* code (case, spaces and dashes ignored; `O` is read as `0`, `I` and `L` as `1`), so the code is
+  returned **once**, by `CreateInvite`, and cannot be shown again.
+- **Limits**: optional `max_uses` (at least 1) and `expires_at` (in the future); otherwise `invalid_invite`.
+- **Using one** is a single `UPDATE … SET uses = uses + 1 WHERE <still usable>`, so two people racing for the
+  last use cannot both win. `raindrop_invite_uses` records who joined with which code.
+- `ListInvites` returns only invites still usable; `RevokeInvite` withdraws one (a withdrawn code is
+  `invite_invalid` like an unknown, used up or expired one).
+
+## Admission: who may join
+
+[`IAdmissionPolicy`](../RaindropServer/Users/IAdmissionPolicy.cs) is the seam `UserService` asks before an
+account is created or brought back, with an `AdmissionRequest(UserId, Kind, InviteCode)` where `Kind` is
+`NewAccount` or `Returning`. It is asked by `RegisterAsync`, `RegisterForDeviceAsync`, `RejoinAsync`,
+`RejoinForDeviceAsync`, `LoginAsync` for a removed account, and `UserService.CheckReturningAsync`, which
+`DeviceAuthService.CompleteAsync` calls for a removed account before adding anything (so a removed member
+cannot even register a new device). The default, `Members/ModerationAdmission`:
+
+1. A ban or a kick in force for the UUID is `banned`.
+2. On `users.registration` `invite`, a `NewAccount` needs a valid invite: `invite_required` without one,
+   `invite_invalid` with one that is unknown, used up, expired or withdrawn.
+3. An invite presented on an open server is still spent, so who joined with which stays whole.
+
+Members who left on their own, and removed members whose removal is over, return without a code.
+`GetServerInfo` tells clients which mode applies (`registration`), and `Register` and `CompleteAuth` carry
+`invite_code`.
 
 ## Member API
 
 | RPC | Auth | Purpose |
 |---|---|---|
 | `MemberService.ListMembers` | ✓ | Every active member, with `presence`, ordered by presence then username |
+| `MemberService.RemoveMember` | ✓ | Kick (with `until`) or ban a member, optionally with a `reason`; returns the `Ban`. Needs `kick_members` / `ban_members` |
+| `MemberService.UnbanMember` | ✓ | Lift a removal; needs the permission for its kind |
+| `MemberService.ListBans` | ✓ | Removals in force; needs `kick_members` or `ban_members` |
+| `MemberService.CreateInvite` | ✓ | New invite (optional `max_uses`, `expires_at`); returns the code once, and the `Invite`. Needs `create_invites` |
+| `MemberService.ListInvites` | ✓ | Invites still usable; needs `create_invites` |
+| `MemberService.RevokeInvite` | ✓ | Withdraw an invite; needs `create_invites` |
 
-No error codes of its own beyond `invalid_session` (the caller is no longer a valid session holder).
+`Ban` is `{user_id, username?, kind, until?, reason?, removed_by?, removed_at}` (`removed_by` is absent when
+the owner did it at the console or dashboard) and `Invite` is
+`{invite_id, created_by?, created_at, expires_at?, max_uses?, uses}`.
+
+Error codes: `invalid_session`, `missing_permission`, `member_not_found` (`NOT_FOUND`),
+`cannot_remove_member` and `banned` / `invite_required` / `invite_invalid` (`PERMISSION_DENIED`),
+`invalid_removal` and `invalid_invite` (`INVALID_ARGUMENT`), and `removed_from_server` ending an event stream.
+See [errors](../../RaindropProto/docs/errors.md#removing-members-and-invites).
 
 ### Domain contracts
 
@@ -89,7 +170,7 @@ on the wire, `Member` and `ListMembersResponse`:
 
 ## Related
 
-- [Users](users.md) — the source of who's active and who holds a session.
+- [Users](users.md) — the source of who's active and who holds a session, and the `removed` state.
 - [Events](events.md) — `member.joined`, `member.renamed`, `member.left` and `member.presence`.
 - The client's [members & presence doc](../../RaindropClient/docs/members-presence.md) — how the
   roster follows these events and is rendered.

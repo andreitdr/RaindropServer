@@ -12,7 +12,7 @@ Runs on every push to `main`, and is also called as the first stage of `release.
 | Job | Runner | Does |
 |---|---|---|
 | `build` | `ubuntu-latest` | `dotnet restore` then `dotnet build RaindropServer.sln -c Release` on .NET 10 |
-| `test` | `ubuntu-latest`, after `build` | `dotnet test -c Release`, uploading `test-results/results.trx` as an artifact (even on failure) |
+| `test` | `ubuntu-latest`, after `build` | Starts `postgres:16-alpine` and `mssql/server:2022-latest` service containers, creates the SQL Server `raindrop_test` database, sets `RAINDROP_TEST_POSTGRES` and `RAINDROP_TEST_SQLSERVER`, then runs `dotnet test -c Release`, uploading `test-results/results.trx` as an artifact (even on failure) |
 
 **Warnings are errors.** [`Directory.Build.props`](../Directory.Build.props) sets
 `TreatWarningsAsErrors` for every project in the solution, so any compiler, nullable, analyser or
@@ -22,7 +22,8 @@ platform has a compilation error or a warning.** Fix the warning; do not suppres
 
 The tests are the ones in [`RaindropServer.Tests`](../RaindropServer.Tests) — see
 [Local development & Docker](local-development-and-docker.md) for what they cover and how to
-run them locally. They need no database server: the suite uses SQLite.
+run them locally. Locally they need no database server (the suite uses SQLite unless the two
+`RAINDROP_TEST_*` variables are set); in CI the store and migration tests run on all three databases.
 
 ## `release.yml` — package and publish
 

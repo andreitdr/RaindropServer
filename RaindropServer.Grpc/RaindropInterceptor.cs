@@ -4,6 +4,7 @@ using Grpc.Core;
 using Grpc.Core.Interceptors;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Http;
+using RaindropServer.Security;
 using RaindropServer.Users;
 using Status = Google.Rpc.Status;
 
@@ -15,6 +16,8 @@ namespace RaindropServer.Grpc;
 /// <item>resolves <c>authorization: Bearer &lt;token&gt;</c> to a <see cref="UserSession"/> before the
 /// handler runs, refusing the call when there is none — unless the method is marked
 /// <see cref="AllowAnonymousAttribute"/>;</item>
+/// <item>spends one of the caller's calls of that method's class (<see cref="AccountRateLimiter"/>,
+/// <see cref="RateLimitPolicies"/>), refusing with <c>rate_limited</c> when the account has none left;</item>
 /// <item>turns an <see cref="ApiException"/> into a status whose <c>ErrorInfo.reason</c> is the error code
 /// clients branch on, and anything unexpected into <c>INTERNAL</c> with nothing of it leaked.</item>
 /// </list>
@@ -27,8 +30,13 @@ public sealed class RaindropInterceptor : Interceptor
     private const string SessionKey = "raindrop.session";
 
     private readonly ISessionStore _sessions;
+    private readonly AccountRateLimiter _limiter;
 
-    public RaindropInterceptor(ISessionStore sessions) => _sessions = sessions;
+    public RaindropInterceptor(ISessionStore sessions, AccountRateLimiter limiter)
+    {
+        _sessions = sessions;
+        _limiter = limiter;
+    }
 
     public override Task<TResponse> UnaryServerHandler<TRequest, TResponse>(
         TRequest request, ServerCallContext context, UnaryServerMethod<TRequest, TResponse> continuation) =>
@@ -66,17 +74,29 @@ public sealed class RaindropInterceptor : Interceptor
 
     /// <summary>The status an <see cref="ApiException"/> becomes on the wire.</summary>
     public static RpcException ToRpcException(ApiException exception) =>
-        ToRpcException(StatusFor(exception.Kind), exception.Code, exception.Message);
+        ToRpcException(StatusFor(exception.Kind), exception.Code, exception.Message, exception.RetryAfter, exception.Metadata);
 
-    /// <summary>A status with an <c>ErrorInfo</c> whose reason is <paramref name="reason"/>.</summary>
-    public static RpcException ToRpcException(StatusCode code, string reason, string message)
+    /// <summary>
+    /// A status with an <c>ErrorInfo</c> whose reason is <paramref name="reason"/>, carrying
+    /// <paramref name="metadata"/>, and a <c>RetryInfo</c> when there is a <paramref name="retryAfter"/>.
+    /// </summary>
+    public static RpcException ToRpcException(
+        StatusCode code, string reason, string message,
+        TimeSpan? retryAfter = null, IReadOnlyDictionary<string, string>? metadata = null)
     {
+        var info = new ErrorInfo { Reason = reason, Domain = ErrorDomain };
+        foreach (var (key, value) in metadata ?? new Dictionary<string, string>())
+            info.Metadata[key] = value;
+
         var status = new Status
         {
             Code = (int)code,
             Message = message,
-            Details = { Any.Pack(new ErrorInfo { Reason = reason, Domain = ErrorDomain }) }
+            Details = { Any.Pack(info) }
         };
+
+        if (retryAfter is { } delay)
+            status.Details.Add(Any.Pack(new RetryInfo { RetryDelay = Duration.FromTimeSpan(delay) }));
 
         return status.ToRpcException();
     }
@@ -86,7 +106,13 @@ public sealed class RaindropInterceptor : Interceptor
         try
         {
             if (!IsAnonymous(context))
-                context.UserState[SessionKey] = Authenticate(context);
+            {
+                var session = Authenticate(context);
+                context.UserState[SessionKey] = session;
+
+                // Per account, not per device or session: signing in again does not refill it.
+                _limiter.Acquire(session.UserId, RateLimitPolicies.For(context.Method));
+            }
 
             return await call();
         }

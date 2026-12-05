@@ -35,7 +35,9 @@ public sealed class RoleOptions
     public void Validate(ConfigurationReport report)
     {
         var dangerous = DefaultMemberPermissions & (Permission.Administrator | Permission.ManageRoles |
-                                                    Permission.DeleteChannels | Permission.MuteMembers);
+                                                    Permission.DeleteChannels | Permission.MuteMembers |
+                                                    Permission.KickMembers | Permission.BanMembers |
+                                                    Permission.CreateInvites);
 
         if (dangerous != Permission.None)
             report.Warn("defaultMemberPermissions",

@@ -106,6 +106,14 @@ public interface IEventConnectionRegistry
     void VisibilityChanged(IEventConnection connection)
     {
     }
+
+    /// <summary>
+    /// Closes every connection <paramref name="userId"/> has open, for <paramref name="reason"/> — how a
+    /// member removed from the server is told so, rather than seeing their session simply end.
+    /// </summary>
+    void CloseUser(Guid userId, EventCloseReason reason)
+    {
+    }
 }
 
 /// <summary>
@@ -145,5 +153,12 @@ public enum EventCloseReason
     /// The network connection went away underneath it, or the client stopped sending heartbeats for
     /// longer than <see cref="EventOptions.HeartbeatTimeout"/>.
     /// </summary>
-    ConnectionLost
+    ConnectionLost,
+
+    /// <summary>
+    /// The member was removed from the server — kicked or banned — so signing in again will be refused
+    /// until the removal ends. Distinct from <see cref="SessionEnded"/>, which a client answers by
+    /// signing straight back in.
+    /// </summary>
+    Removed
 }

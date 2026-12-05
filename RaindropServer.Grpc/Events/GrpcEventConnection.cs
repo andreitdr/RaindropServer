@@ -206,6 +206,8 @@ public sealed class GrpcEventConnection : IEventConnection
             StatusCode.Unavailable, "server_stopping", "The server is stopping."),
         EventCloseReason.ConnectionLost => RaindropInterceptor.ToRpcException(
             StatusCode.Unavailable, "connection_lost", "No heartbeat arrived in time; reconnect."),
+        EventCloseReason.Removed => RaindropInterceptor.ToRpcException(
+            StatusCode.PermissionDenied, "removed_from_server", "You were removed from this server."),
         EventCloseReason.ProtocolViolation => RaindropInterceptor.ToRpcException(
             StatusCode.InvalidArgument, "invalid_frame", "This stream accepts only heartbeats, resubscribes and presence frames."),
         _ => null

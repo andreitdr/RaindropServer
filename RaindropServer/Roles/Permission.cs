@@ -6,9 +6,9 @@ namespace RaindropServer.Roles;
 /// set they actually hold.
 /// </summary>
 /// <remarks>
-/// The backing type is <c>long</c> rather than the default <c>int</c> deliberately: the set is stored
-/// in a single database column and there is no schema migration mechanism here, so the room for
-/// another thirty-odd permissions has to be there from the start.
+/// The backing type is <c>long</c> rather than the default <c>int</c> deliberately: the set was once
+/// stored in a single database column (it still is, for older builds; roles' permissions are now rows
+/// of names), so the room for another thirty-odd permissions had to be there from the start.
 /// </remarks>
 [Flags]
 public enum Permission : long
@@ -84,7 +84,25 @@ public enum Permission : long
     /// them put a film or somebody else's document in front of the whole call. A window's sound
     /// comes with it only while they may also speak.
     /// </summary>
-    ScreenShare = 1L << 13
+    ScreenShare = 1L << 13,
+
+    /// <summary>
+    /// Remove a member from the server for a while — a kick: their sessions end and they cannot sign in
+    /// again until the time chosen. Never somebody who holds a permission the moderator does not.
+    /// </summary>
+    KickMembers = 1L << 14,
+
+    /// <summary>
+    /// Remove a member from the server until somebody lifts it — a ban. Same rules as
+    /// <see cref="KickMembers"/> about whom.
+    /// </summary>
+    BanMembers = 1L << 15,
+
+    /// <summary>
+    /// Make and withdraw invite codes: on a server whose registration is invite-only, how anybody new
+    /// gets in.
+    /// </summary>
+    CreateInvites = 1L << 16
 }
 
 /// <summary>
@@ -108,6 +126,9 @@ public static class PermissionNames
     public const string AttachFiles = "attach_files";
     public const string Video = "video";
     public const string ScreenShare = "screen_share";
+    public const string KickMembers = "kick_members";
+    public const string BanMembers = "ban_members";
+    public const string CreateInvites = "create_invites";
 
     /// <summary>The groups a permission editor shows, in the order it shows them. An open set on the wire.</summary>
     public static class Categories
@@ -140,6 +161,9 @@ public static class PermissionNames
         (Permission.DeleteChannels, DeleteChannels, "Delete channels", Categories.Channels, "Delete channels, and everything inside them."),
         (Permission.ManageMessages, ManageMessages, "Manage messages", Categories.Moderation, "Delete other members' messages."),
         (Permission.MuteMembers, MuteMembers, "Mute members", Categories.Moderation, "Mute other members in voice channels, for everyone."),
+        (Permission.KickMembers, KickMembers, "Kick members", Categories.Moderation, "Remove members from the server for a while."),
+        (Permission.BanMembers, BanMembers, "Ban members", Categories.Moderation, "Remove members from the server until somebody lifts it."),
+        (Permission.CreateInvites, CreateInvites, "Create invites", Categories.Administration, "Make and withdraw invite codes."),
         (Permission.ManageRoles, ManageRoles, "Manage roles", Categories.Administration, "Create roles and hand them out to members."),
         (Permission.Administrator, Administrator, "Administrator", Categories.Administration, "Every permission, including ones added later.")
     ];

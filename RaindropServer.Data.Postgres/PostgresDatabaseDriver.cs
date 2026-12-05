@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Npgsql;
+using RaindropServer.Data.Migrations;
 using RaindropServer.Data.Relational;
 
 namespace RaindropServer.Data.Postgres;
@@ -16,6 +17,8 @@ public sealed class PostgresDatabaseDriver : RelationalDatabaseDriver
 {
     public override string Name => "postgres";
 
+    protected override SqlDialect? Dialect => SqlDialect.Postgres;
+
     protected override DbConnection CreateConnection(string connectionString) =>
         new NpgsqlConnection(connectionString);
 
@@ -26,6 +29,10 @@ public sealed class PostgresDatabaseDriver : RelationalDatabaseDriver
     protected override void BindTimestamp(DbParameter parameter, DateTime utc) =>
         parameter.Value = DateTime.SpecifyKind(utc, DateTimeKind.Utc);
 
+    /// <summary>
+    /// The baseline schema: frozen. Change the schema with a new migration in
+    /// <see cref="SchemaMigrations.All"/> instead of editing these statements.
+    /// </summary>
     protected override IReadOnlyList<string> SchemaStatements =>
     [
         """

@@ -46,6 +46,15 @@ public sealed class UserOptions
     public int MaximumPasswordLength { get; set; } = 256;
 
     /// <summary>
+    /// Who may join: anyone who can reach the server, or only somebody with an invite code. Members who
+    /// left and come back are never asked for one. Advertised in the handshake, so clients know to ask.
+    /// </summary>
+    public RegistrationMode Registration { get; set; } = RegistrationMode.Open;
+
+    /// <summary>The longest a moderator may kick somebody for. Anything longer is a ban.</summary>
+    public TimeSpan MaximumKickDuration { get; set; } = TimeSpan.FromDays(30);
+
+    /// <summary>
     /// Reports account rules that contradict each other or would surprise the owner who set them.
     /// The retention window polices itself in <see cref="DataRetentionAfterLeaving"/>, which refuses
     /// a value over the legal ceiling outright.
@@ -62,6 +71,8 @@ public sealed class UserOptions
             report.Warn("sessionIdleTimeoutHours",
                 $"is {SessionIdleTimeout.TotalMinutes:0.##} minutes, short enough to log a member out while they are " +
                 "reading rather than typing.");
+
+        report.Range("maximumKickDays", MaximumKickDuration, TimeSpan.FromHours(1), TimeSpan.FromDays(365));
 
         if (MinimumPasswordLength < 1)
             report.Error("minimumPasswordLength", "must be at least 1: a server cannot accept an empty password.");
@@ -81,4 +92,31 @@ public sealed class UserOptions
                 $"is {RetentionSweepInterval.TotalHours:0.##} hours, so a departed user's data can outlive its retention " +
                 "window by nearly that long.");
     }
+}
+
+/// <summary>Who may become a new member of the server.</summary>
+public enum RegistrationMode
+{
+    /// <summary>Anybody who can reach the server.</summary>
+    Open,
+
+    /// <summary>Only somebody with an invite code a member with <c>create_invites</c> made.</summary>
+    Invite
+}
+
+/// <summary>The wire and configuration names for <see cref="RegistrationMode"/>.</summary>
+public static class RegistrationModeNames
+{
+    public const string Open = "open";
+    public const string Invite = "invite";
+
+    public static string Of(RegistrationMode mode) => mode == RegistrationMode.Invite ? Invite : Open;
+
+    /// <summary>The mode <paramref name="name"/> names, or null when it names none.</summary>
+    public static RegistrationMode? Parse(string? name) => name?.Trim().ToLowerInvariant() switch
+    {
+        Open => RegistrationMode.Open,
+        Invite => RegistrationMode.Invite,
+        _ => null
+    };
 }

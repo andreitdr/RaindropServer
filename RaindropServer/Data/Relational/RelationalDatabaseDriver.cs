@@ -5,6 +5,7 @@ using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
 using RaindropServer.E2ee;
+using RaindropServer.Members;
 using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using RaindropServer.Users;
@@ -16,7 +17,7 @@ namespace RaindropServer.Data.Relational;
 /// queries — see <see cref="RelationalUserStore"/> — so a driver only has to supply a connection,
 /// the DDL for its dialect, and, where it differs, how a timestamp is bound to a parameter.
 /// </summary>
-public abstract class RelationalDatabaseDriver : IDatabaseDriver
+public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
 {
     /// <inheritdoc />
     public abstract string Name { get; }
@@ -135,6 +136,14 @@ public abstract class RelationalDatabaseDriver : IDatabaseDriver
         new RelationalPushTargetStore(this, options.ConnectionString);
 
     /// <inheritdoc />
+    public IServerBanStore CreateServerBanStore(DatabaseOptions options) =>
+        new RelationalServerBanStore(this, options.ConnectionString);
+
+    /// <inheritdoc />
+    public IInviteStore CreateInviteStore(DatabaseOptions options) =>
+        new RelationalInviteStore(this, options.ConnectionString);
+
+    /// <inheritdoc />
     public async Task EnsureSchemaAsync(DatabaseOptions options, CancellationToken cancellationToken)
     {
         await using var connection = CreateConnection(options.ConnectionString);
@@ -150,9 +159,10 @@ public abstract class RelationalDatabaseDriver : IDatabaseDriver
     }
 
     /// <summary>
-    /// Every table the schema owns, across all three drivers — kept in sync with each driver's
-    /// <see cref="SchemaStatements"/> by hand, same as everywhere else in this schema: there is no
-    /// migration mechanism, so nothing here is derived automatically (see docs/database-modules.md).
+    /// Every table the schema owns, across all three drivers: the baseline's (each driver's
+    /// <see cref="SchemaStatements"/>), the migration ledger, and every table a migration in
+    /// <see cref="Migrations.SchemaMigrations.All"/> creates. Kept by hand, and checked by a test that
+    /// fails when a migrated database holds a Raindrop table this list does not name.
     /// </summary>
     private static readonly IReadOnlyList<string> TableNames =
     [
@@ -183,7 +193,12 @@ public abstract class RelationalDatabaseDriver : IDatabaseDriver
         "raindrop_attachments",
         "raindrop_read_markers",
         "raindrop_notification_mutes",
-        "raindrop_push_targets"
+        "raindrop_push_targets",
+        MigrationLedgerTable,
+        // Created by migrations.
+        RelationalServerBanStore.Table,
+        RelationalInviteStore.Table,
+        RelationalInviteStore.UsesTable
     ];
 
     /// <inheritdoc />

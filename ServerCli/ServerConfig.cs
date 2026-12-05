@@ -72,6 +72,9 @@ public sealed record ServerConfig
     /// <summary>Notifications: whether this server keeps them, and the push gateway phone pushes go through.</summary>
     public NotificationConfig Notifications { get; init; } = new();
 
+    /// <summary>How often callers may call: per address before signing in, per account after.</summary>
+    public RateLimitsConfig RateLimits { get; init; } = new();
+
     /// <summary>The media servers this build can enable, besides none at all.</summary>
     private static readonly string[] KnownVoiceProviders = ["livekit"];
 
@@ -189,6 +192,12 @@ public sealed record ServerConfig
         Apply(report, "attachments", ApplyTo, (AttachmentOptions options) => options.Validate(report.Section("attachments")));
         Apply(report, "dashboard", ApplyTo, (DashboardOptions options) => options.Validate(report.Section("dashboard")));
         Apply(report, "notifications", ApplyTo, (NotificationOptions options) => options.Validate(report.Section("notifications")));
+        Apply(report, "rateLimits", ApplyTo, (RateLimitOptions options) => options.Validate(report.Section("rateLimits")));
+        if (RateLimits.AnonymousRequestsPerMinute < 0)
+            report.Section("rateLimits").Error("anonymousRequestsPerMinute", "cannot be negative; 0 lifts the limit.");
+        else if (RateLimits.AnonymousRequestsPerMinute == 0)
+            report.Section("rateLimits").Warn("anonymousRequestsPerMinute",
+                "is 0, so sign-in attempts and password guesses from one address are not limited at all.");
 
         ValidateVoice(report);
     }
@@ -262,6 +271,15 @@ public sealed record ServerConfig
             users.Warn("recoveryWaitDays",
                 $"is {Users.RecoveryWaitDays}: less than a day leaves a person little time to notice and cancel " +
                 "a device added with leaked recovery words.");
+        }
+
+        if (RegistrationModeNames.Parse(Users.Registration) is null)
+        {
+            users.Error("registration",
+                $"is '{Users.Registration}'; it must be '{RegistrationModeNames.Open}' (anyone may join) or " +
+                $"'{RegistrationModeNames.Invite}' (a new account needs an invite code).");
+
+            valid = false;
         }
 
         if (valid)
@@ -443,9 +461,23 @@ public sealed record ServerConfig
     /// <summary>The longest wait a recovering device may be given: three months.</summary>
     public const int MaximumRecoveryWaitDays = 90;
 
-    /// <summary>Applies the configured recovery wait to the options the server reads.</summary>
-    public void ApplyTo(E2eeOptions options) =>
+    /// <summary>Applies the configured recovery wait and the limit on calls before signing in.</summary>
+    public void ApplyTo(E2eeOptions options)
+    {
         options.RecoveryWait = TimeSpan.FromDays(Users.RecoveryWaitDays);
+        options.AnonymousRequestsPerMinute = RateLimits.AnonymousRequestsPerMinute;
+    }
+
+    /// <summary>Applies the configured per-account limits to the options the server reads.</summary>
+    public void ApplyTo(RateLimitOptions options)
+    {
+        options.Enabled = RateLimits.Enabled;
+        var defaults = new RateLimitOptions();
+        options.Messages = RateLimits.Messages.ToLimit(defaults.Messages);
+        options.Uploads = RateLimits.Uploads.ToLimit(defaults.Uploads);
+        options.Changes = RateLimits.Changes.ToLimit(defaults.Changes);
+        options.Default = RateLimits.Default.ToLimit(defaults.Default);
+    }
 
     /// <summary>Applies the configured account rules to the options the server reads.</summary>
     public void ApplyTo(UserOptions options)
@@ -453,6 +485,8 @@ public sealed record ServerConfig
         options.DataRetentionAfterLeaving = TimeSpan.FromDays(Users.DataRetentionDays);
         options.SessionIdleTimeout = TimeSpan.FromHours(Users.SessionIdleTimeoutHours);
         options.MinimumPasswordLength = Users.MinimumPasswordLength;
+        options.Registration = RegistrationModeNames.Parse(Users.Registration) ?? RegistrationMode.Open;
+        options.MaximumKickDuration = TimeSpan.FromDays(Users.MaximumKickDays);
     }
 
     /// <summary>Applies the configured channel rules to the options the server reads.</summary>
@@ -803,7 +837,9 @@ public sealed record ServerConfig
         ["RAINDROP_DASHBOARD_ALLOWED_NETWORKS"] = "dashboard.allowedNetworks",
         ["RAINDROP_DASHBOARD_CREDENTIALS_PATH"] = "dashboard.credentialsPath",
         ["RAINDROP_NOTIFICATIONS_ENABLED"] = "notifications.enabled",
-        ["RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL"] = "notifications.pushGatewayUrl"
+        ["RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL"] = "notifications.pushGatewayUrl",
+        ["RAINDROP_RATE_LIMITS_ENABLED"] = "rateLimits.enabled",
+        ["RAINDROP_REGISTRATION"] = "users.registration"
     };
 
     private ServerConfig WithEnvironmentOverrides(ConfigurationReport report)
@@ -865,6 +901,14 @@ public sealed record ServerConfig
             {
                 Enabled = Flag("RAINDROP_NOTIFICATIONS_ENABLED", report) ?? Notifications.Enabled,
                 PushGatewayUrl = Text("RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL", report) ?? Notifications.PushGatewayUrl
+            },
+            Users = Users with
+            {
+                Registration = Text("RAINDROP_REGISTRATION", report) ?? Users.Registration
+            },
+            RateLimits = RateLimits with
+            {
+                Enabled = Flag("RAINDROP_RATE_LIMITS_ENABLED", report) ?? RateLimits.Enabled
             }
         };
     }
@@ -1009,11 +1053,18 @@ public sealed record DatabaseConfig(
 /// How long a device that recovered the identity with the recovery words, but has no authenticator code,
 /// waits before it is let in. The account's devices are told and can cancel. 0 lets nobody in without a code.
 /// </param>
+/// <param name="Registration">
+/// Who may join: "open" (anyone who can reach the server) or "invite" (a new account needs an invite code).
+/// Members who left, and removed members whose removal is over, come back without one.
+/// </param>
+/// <param name="MaximumKickDays">The longest a moderator may kick somebody for; anything longer is a ban.</param>
 public sealed record UserConfig(
     int DataRetentionDays = 730,
     double SessionIdleTimeoutHours = 12,
     int MinimumPasswordLength = 8,
-    double RecoveryWaitDays = 7);
+    double RecoveryWaitDays = 7,
+    string Registration = RegistrationModeNames.Open,
+    double MaximumKickDays = 30);
 
 /// <param name="MaximumMessageLength">The longest message this server accepts, in characters.</param>
 /// <param name="DefaultHistoryPageSize">How many messages a history request returns by default.</param>
@@ -1158,6 +1209,41 @@ public sealed record AttachmentConfig(
 /// The largest previewable file a client fetches and shows by itself; a larger one waits until the
 /// member asks. 0 never loads one unasked.
 /// </param>
+/// <param name="Enabled">Whether signed-in calls are limited per account. Calls before signing in always are.</param>
+/// <param name="AnonymousRequestsPerMinute">
+/// How many calls made before signing in — registering, signing in, starting a recovery or a pairing —
+/// one address may make a minute. 0 lifts the limit.
+/// </param>
+/// <param name="Messages">Sending, deleting and reporting messages, per account.</param>
+/// <param name="Uploads">Starting and streaming file uploads, per account.</param>
+/// <param name="Changes">Channel, role, invite and member changes, and a new username or password, per account.</param>
+/// <param name="Default">Every other signed-in call, per account.</param>
+public sealed record RateLimitsConfig(
+    bool Enabled = true,
+    int AnonymousRequestsPerMinute = 60,
+    RateLimitConfig? Messages = null,
+    RateLimitConfig? Uploads = null,
+    RateLimitConfig? Changes = null,
+    RateLimitConfig? Default = null)
+{
+    private static readonly RateLimitOptions Defaults = new();
+
+    public RateLimitConfig Messages { get; init; } = Messages ?? RateLimitConfig.Of(Defaults.Messages);
+    public RateLimitConfig Uploads { get; init; } = Uploads ?? RateLimitConfig.Of(Defaults.Uploads);
+    public RateLimitConfig Changes { get; init; } = Changes ?? RateLimitConfig.Of(Defaults.Changes);
+    public RateLimitConfig Default { get; init; } = Default ?? RateLimitConfig.Of(Defaults.Default);
+}
+
+/// <param name="Burst">How many calls of the kind may be made in a row; left out, the default.</param>
+/// <param name="PerMinute">How many a minute the allowance refills by, 0 lifting the limit; left out, the default.</param>
+public sealed record RateLimitConfig(int? Burst = null, int? PerMinute = null)
+{
+    public static RateLimitConfig Of(RateLimit limit) => new(limit.Burst, limit.PerMinute);
+
+    /// <summary>This allowance, with whatever it leaves out taken from <paramref name="defaults"/>.</summary>
+    public RateLimit ToLimit(RateLimit defaults) => new(Burst ?? defaults.Burst, PerMinute ?? defaults.PerMinute);
+}
+
 public sealed record DashboardConfig(
     bool Enabled = false,
     string Url = "https://0.0.0.0:5002",

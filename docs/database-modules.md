@@ -6,8 +6,9 @@
 implements: a `Name`, a store per kind of data (`IUserStore`, `IChannelStore`, `IRoleStore`,
 `ITextMessageStore`, `IDeletedMessageStore`, `IVoiceMuteStore`, `IAttachmentStore`, and for end-to-end
 encryption `IDeviceStore` and `IKeyBackupStore`, and for [notifications](notifications.md) `IReadMarkerStore`,
-`INotificationMuteStore` and `IPushTargetStore`), and idempotent schema DDL (`EnsureSchemaAsync` — must be safe to run on every
-startup, since it runs unless `DatabaseOptions.AutoCreateSchema` is turned off).
+`INotificationMuteStore` and `IPushTargetStore`), and idempotent baseline schema DDL (`EnsureSchemaAsync` — must be safe to run on every
+startup, since it runs unless `DatabaseOptions.AutoCreateSchema` is turned off) and schema migrations
+(`GetSchemaStatusAsync`, `MigrateSchemaAsync` — see [Schema migrations](#schema-migrations)).
 
 `ResetSchemaAsync` is the dev-only counterpart: drops every table the driver owns, if present, so a
 fresh `EnsureSchemaAsync` right after starts the server from an empty database. It runs before
@@ -95,7 +96,9 @@ group to a new generation) and `raindrop_mls_group_bans` (devices and accounts k
 `raindrop_encrypted_messages` (encrypted messages, merged with `raindrop_text_messages` when history is
 read), `raindrop_message_reports` (reported encrypted messages, with the text the reporter revealed) — public keys and opaque blobs in byte columns (`BLOB`, `bytea`, `varbinary`), epochs as `bigint` — and
 `raindrop_attachments` ([attachments](attachments.md)), and for [notifications](notifications.md)
-`raindrop_read_markers`, `raindrop_notification_mutes` and `raindrop_push_targets`.
+`raindrop_read_markers`, `raindrop_notification_mutes` and `raindrop_push_targets`, and, created by the first real
+[migrations](#schema-migrations) rather than the baseline, `raindrop_server_bans` and `raindrop_invites` and
+`raindrop_invite_uses` ([kick, ban and invites](members.md#removing-members-kick-and-ban)).
 
 `CreateDeviceStore`, `CreateKeyBackupStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
@@ -161,10 +164,9 @@ a message is archived at most once — beside `channel_id`, `channel_name`, `aut
 table, so an existing database gains it on the next start without an `ALTER`. Nothing in the server reads
 it: it is there for the owner to query.
 
-Notable design choices, all driven by the same constraint — **there is no migration mechanism**, so
-`EnsureSchemaAsync` only ever creates what's *missing*; adding a column to a table that already exists
-somewhere in the wild would need a guarded `ALTER TABLE` per dialect (which SQLite makes especially
-awkward):
+Notable design choices, most of them made before there were migrations, when `EnsureSchemaAsync`
+could only create what's *missing* (see [Schema migrations](#schema-migrations) for what changing a
+table looks like now):
 
 - **Permissions are stored by name**, one row per role and permission in `raindrop_role_permissions`
   (`role_id`, `permission`, both the primary key), so a new permission needs no schema change and a
@@ -189,3 +191,64 @@ awkward):
   variables.
 - [Local development & Docker](local-development-and-docker.md) — running Postgres/SQL Server locally
   via `docker-compose.yml`.
+
+## Schema migrations
+
+`EnsureSchemaAsync` is the **baseline** and is frozen: it only creates what is missing, and its
+statement lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from
+now on is a numbered migration in
+[`RaindropServer/Data/Migrations/`](../RaindropServer/Data/Migrations).
+
+**Adding one.** Subclass `SchemaMigration`: a `Version`, a `Name`, `Statements(SqlDialect)` returning the
+SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (default `true`; return
+`false` for a statement the engine will not run inside a transaction). Append it to
+`SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
+enforces it). `All` holds `0001_server_bans` and `0002_invites` so far. A migration that creates a table must also have that table in
+`RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
+fails otherwise.
+
+**The migrations so far.**
+
+- `0001_server_bans` creates `raindrop_server_bans(user_id PK, kind, until_at, reason, removed_by, removed_at)`:
+  one row per removed account, `kind` `kick` or `ban`, `until_at` null for a ban, `removed_by` null when the owner
+  removed them at the console or dashboard.
+- `0002_invites` creates `raindrop_invites(invite_id PK, code_hash unique, created_by, created_at, expires_at,
+  max_uses, uses, revoked_at)` (`code_hash` is the SHA-256 hex of the normalised code; the code itself is never
+  stored) and `raindrop_invite_uses(invite_id, user_id PK, used_at)`, who joined with which invite.
+
+`IDatabaseDriver` gained `CreateServerBanStore` and `CreateInviteStore` (`IServerBanStore`, `IInviteStore`), with
+the same refusing defaults as `CreateDeviceStore`, so an older third-party driver loads and fails only when
+moderation is used. `RelationalDatabaseDriver` implements them (`RelationalServerBanStore`,
+`RelationalInviteStore`) and `AddRaindropDatabase` registers them; a driver deriving from it needs nothing more,
+as the statements come from the migrations. Spending an invite is one conditional
+`UPDATE … SET uses = uses + 1 WHERE <usable>`, and replacing a ban is one statement per account.
+
+**The ledger.** `raindrop_schema_migrations` (`version` primary key, `name`, `applied_at`) records what
+has been applied; no ledger means version 0. `MigrateSchemaAsync` creates it if missing, refuses a database
+whose ledger holds a version newer than this build knows (`SchemaVersionException`), then applies each
+pending migration in its own transaction. The ledger row is written **first** in that transaction, so a
+second server racing on the same database fails on the primary key before running any statement. A
+failing migration is rolled back and reported as `Schema migration 000N_name failed and was rolled
+back`. A non-transactional migration runs its statements and then records itself. `GetSchemaStatusAsync`
+returns a `SchemaStatus` (`CurrentVersion`, `LatestVersion`, `Pending`, `IsNewerThanServer`).
+
+**At startup.** With `database.autoCreateSchema` on (the default), `InitializeRaindropDatabaseAsync`
+runs `EnsureSchemaAsync`, then `MigrateSchemaAsync` (logging each migration applied), then seeds the
+roles. With it off the server only reads the status and refuses to start if the database is newer than
+the build or has pending migrations, pointing at `ServerCli migrate --script`, which prints the pending
+SQL (with the ledger inserts) for the configured database, changes nothing, and exits 0, or 1 on a problem.
+The console `db` command also shows the schema version and the pending count.
+
+**SQLite.** `ALTER TABLE … ADD COLUMN` works. Changing or dropping a column needs the table-rebuild
+pattern (create the new table, copy, drop the old, rename, recreate the indexes); a helper will be written
+the first time a migration needs it. `PRAGMA journal_mode` stays in the baseline, outside any transaction.
+
+**Third-party drivers.** A non-relational driver can ignore all of this: `GetSchemaStatusAsync` and
+`MigrateSchemaAsync` default to doing nothing, so it still loads. A relational driver that derives from
+`RelationalDatabaseDriver` overrides `Dialect` (the three shipped drivers do) and may override
+`MigrationLedgerStatement` and `MigrationStatements(migration)` to supply its own SQL. `Tables` exposes
+the table list.
+
+**Tests.** `MigrationTests` run on SQLite only, each on a private temp file, because the shared Postgres
+and SQL Server test databases would record made-up versions. `TestDatabases.OpenAsync` also runs
+`MigrateSchemaAsync`, so the real migrations run on every database under test.

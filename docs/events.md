@@ -73,7 +73,7 @@ which is how a plugin adds its own. `ProtobufEventEncoder` maps each built-in na
 | `channel_deleted` (`channel.deleted`) | `ChannelDeletedEvent` | members who could see it |
 | `member_joined` (`member.joined`) | `MemberEvent`: registered or rejoined | everyone |
 | `member_renamed` (`member.renamed`) | `MemberEvent` | everyone |
-| `member_left` (`member.left`) | `MemberEvent`; no username once erased | everyone |
+| `member_left` (`member.left`) | `MemberEvent`; no username once erased. `reason` is `left`, `kicked` or `banned` (an open string; absent from an older server means `left`). Also sent when a moderator [removes a member](members.md#removing-members-kick-and-ban) | everyone |
 | `member_presence` (`member.presence`) | `MemberPresenceEvent`: `PRESENCE_ONLINE` / `PRESENCE_OFFLINE` | everyone |
 | `member_roles` (`member.roles`) | `MemberRolesEvent` | everyone |
 | `role_created` / `role_updated` (`role.created` / `role.updated`) | `Role` | everyone |
@@ -120,6 +120,7 @@ While the server runs, the stream only ends with a status. Its `ErrorInfo.reason
 | `too_slow` | `RESOURCE_EXHAUSTED` | more than `MaximumPendingEvents` queued for it | reconnect and re-read |
 | `server_stopping` | `UNAVAILABLE` | the server is shutting down | reconnect with backoff |
 | `connection_lost` | `UNAVAILABLE` | no heartbeat for `HeartbeatTimeout`, or the connection broke | reconnect with backoff |
+| `removed_from_server` | `PERMISSION_DENIED` | the member was kicked or banned (`EventCloseReason.Removed`, via `IEventConnectionRegistry.CloseUser`) | do not reconnect: signing in again fails with `banned` until the removal is over |
 | `invalid_frame` | `INVALID_ARGUMENT` | the client sent something other than a heartbeat or resubscribe | fix the client |
 
 The client ending its own half of the stream is a normal close, so the server ends the call with OK.

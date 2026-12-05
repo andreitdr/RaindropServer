@@ -10,6 +10,7 @@ let history = [];
 let lastStatus = null;
 let lastOk = 0;
 let recoveryState = { query: "", found: null, issued: null, error: "", pending: [] };
+let moderationState = { bans: [], invites: [], created: null, error: "" };
 let rolesState = freshRolesState();
 
 // ── DOM helpers ───────────────────────────────────────────────────────────────
@@ -207,6 +208,7 @@ function showDashboard(username) {
   history = [];
   lastStatus = null;
   recoveryState = { query: "", found: null, issued: null, error: "", pending: [] };
+  moderationState = { bans: [], invites: [], created: null, error: "" };
   rolesState = freshRolesState();
 
   view.status = h("span", { class: "status" }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", { text: "Connecting" }));
@@ -220,6 +222,7 @@ function showDashboard(username) {
   view.storage = h("section", { class: "card" });
   view.recovery = h("section", { class: "card wide" });
   view.roles = h("section", { class: "card wide" });
+  view.moderation = h("section", { class: "card wide" });
   view.settings = h("section", { class: "card wide" });
 
   const header = h("header", { class: "header" },
@@ -231,16 +234,18 @@ function showDashboard(username) {
   show(header, view.banner,
     h("div", { class: "grid" }, view.process, view.environment, view.clients, view.accounts, view.server, view.storage),
     h("h2", { class: "section-title", text: "Members" }),
-    h("div", { class: "grid" }, view.roles, view.recovery),
+    h("div", { class: "grid" }, view.roles, view.recovery, view.moderation),
     h("h2", { class: "section-title", text: "This dashboard" }),
     h("div", { class: "grid" }, view.settings));
 
   renderRecovery();
   renderRoles();
+  renderModeration();
   renderSettings();
   poll(true);
   loadPending();
   loadRoles();
+  loadModeration();
 }
 
 async function signOut() {
@@ -588,7 +593,39 @@ function foundAccount(a) {
         ? h("button", { class: "chip", type: "button", text: name, title: "Open this role", onclick: () => openRole(role.role.roleId) })
         : h("span", { class: "chip", text: name });
     })) : null,
-    issued ? issuedCode(issued) : h("div", { style: "margin-top:14px" }, issue, confirm));
+    issued ? issuedCode(issued) : h("div", { style: "margin-top:14px" }, issue, confirm),
+    a.state === "active" ? removalControls(a) : null);
+}
+
+// Kick (for a while) or ban (until lifted) the account found above. An owner cannot be removed; the
+// server says so if this is one.
+function removalControls(a) {
+  const hours = h("select", { "aria-label": "How long" },
+    [["1", "1 hour"], ["24", "1 day"], ["168", "7 days"], ["720", "30 days"]].map(([value, label]) =>
+      h("option", { value, text: label })));
+  const reason = h("input", { type: "text", placeholder: "Reason (only moderators see it)", maxlength: "500" });
+
+  const remove = async (kind, button) => {
+    const verb = kind === "kick" ? `Remove ${a.username} for ${hours.selectedOptions[0].text}` : `Ban ${a.username} until you lift it`;
+    if (!window.confirm(`${verb}? Their sessions end at once.`)) return;
+    button.disabled = true;
+    try {
+      await api("POST", `/api/accounts/${a.userId}/removal`,
+        { kind, hours: kind === "kick" ? Number(hours.value) : null, reason: reason.value.trim() || null });
+      recoveryState.found = null;
+    } catch (error) {
+      recoveryState.error = error.message;
+    }
+    renderRecovery();
+    await loadModeration();
+  };
+
+  return h("div", { class: "removal" },
+    h("h3", { class: "section-title", text: "Remove from the server" }),
+    h("div", { class: "row" }, hours, reason),
+    h("div", { class: "row", style: "margin-top:8px" },
+      h("button", { class: "danger", type: "button", text: "Kick", onclick: (event) => remove("kick", event.target) }),
+      h("button", { class: "danger", type: "button", text: "Ban", onclick: (event) => remove("ban", event.target) })));
 }
 
 function issuedCode(issued) {
@@ -625,6 +662,108 @@ function pendingTable(pending) {
           recoveryState.error = error.message;
         }
         await loadPending();
+      } }))))));
+}
+
+// ── Removed members and invites ───────────────────────────────────────────────
+
+async function loadModeration() {
+  try {
+    [moderationState.bans, moderationState.invites] =
+      await Promise.all([api("GET", "/api/bans"), api("GET", "/api/invites")]);
+  } catch (error) {
+    moderationState.error = error.message;
+  }
+  renderModeration();
+}
+
+function renderModeration() {
+  const m = moderationState;
+  const uses = h("input", { type: "number", min: "1", placeholder: "Any number", "aria-label": "How many people" });
+  const days = h("input", { type: "number", min: "1", placeholder: "Never expires", "aria-label": "For how many days" });
+
+  const create = h("form", {
+    class: "row",
+    onsubmit: async (event) => {
+      event.preventDefault();
+      m.error = "";
+      try {
+        m.created = await api("POST", "/api/invites", {
+          maxUses: uses.value ? Number(uses.value) : null,
+          days: days.value ? Number(days.value) : null,
+        });
+      } catch (error) {
+        m.error = error.message;
+      }
+      await loadModeration();
+    },
+  }, uses, days, h("button", { class: "primary", type: "submit", text: "Make an invite" }));
+
+  fill(view.moderation,
+    h("h2", {}, h("span", { text: "Removed members and invites" })),
+    m.error ? h("p", { class: "error", role: "alert", text: m.error }) : null,
+    h("h3", { class: "section-title", text: "Kicked and banned" }),
+    bansTable(m.bans),
+    h("h3", { class: "section-title", text: "Invites" }),
+    h("p", { class: "secondary", text: "On a server whose registration is \"invite\", nobody new joins without one. Members who left come back without a code." }),
+    create,
+    m.created ? createdInvite(m.created) : null,
+    invitesTable(m.invites));
+}
+
+function bansTable(bans) {
+  if (!bans.length) return h("p", { class: "muted", text: "Nobody." });
+
+  return h("table", {},
+    h("thead", {}, h("tr", {}, h("th", { text: "Member" }), h("th", { text: "Until" }), h("th", { text: "Reason" }), h("th", {}))),
+    h("tbody", {}, bans.map((b) => h("tr", {},
+      h("td", { text: b.username ?? b.userId }),
+      h("td", { text: b.untilUtc ? when(b.untilUtc) : "Until you lift it" }),
+      h("td", { text: b.reason ?? "—" }),
+      h("td", { class: "num" }, h("button", { type: "button", text: "Let back in", onclick: async (event) => {
+        event.target.disabled = true;
+        try {
+          await api("DELETE", `/api/accounts/${b.userId}/removal`);
+        } catch (error) {
+          moderationState.error = error.message;
+        }
+        await loadModeration();
+      } }))))));
+}
+
+function createdInvite(created) {
+  const copy = h("button", { type: "button", text: "Copy", onclick: async () => {
+    try {
+      await navigator.clipboard.writeText(created.code);
+      copy.textContent = "Copied";
+    } catch {
+      copy.textContent = "Select and copy it";
+    }
+  } });
+
+  return h("div", {},
+    h("div", { class: "code" }, h("span", { class: "mono", text: created.code }), copy),
+    h("p", { class: "secondary", text: "Give this to the person joining. It is shown only now: the server keeps only a fingerprint of it." }));
+}
+
+function invitesTable(invites) {
+  if (!invites.length) return h("p", { class: "muted", text: "No invites work right now." });
+
+  return h("table", {},
+    h("thead", {}, h("tr", {}, h("th", { text: "Made" }), h("th", { text: "Used" }), h("th", { text: "Works until" }), h("th", {}))),
+    h("tbody", {}, invites.map((i) => h("tr", {},
+      h("td", { text: when(i.createdAtUtc) }),
+      h("td", { text: i.maxUses ? `${i.uses} of ${i.maxUses}` : String(i.uses) }),
+      h("td", { text: i.expiresAtUtc ? when(i.expiresAtUtc) : "Until withdrawn" }),
+      h("td", { class: "num" }, h("button", { class: "danger", type: "button", text: "Withdraw", onclick: async (event) => {
+        event.target.disabled = true;
+        try {
+          await api("DELETE", `/api/invites/${i.inviteId}`);
+          if (moderationState.created?.invite.inviteId === i.inviteId) moderationState.created = null;
+        } catch (error) {
+          moderationState.error = error.message;
+        }
+        await loadModeration();
       } }))))));
 }
 

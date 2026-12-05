@@ -20,6 +20,19 @@ public sealed class ApiException : Exception
     /// <summary>A stable, machine-readable error code the client can branch on, e.g. "username_taken".</summary>
     public string Code { get; }
 
+    /// <summary>
+    /// How long the caller should wait before trying again, when waiting is what will help — set on
+    /// <c>rate_limited</c>. The gRPC layer sends it as a <c>google.rpc.RetryInfo</c>, the dashboard as a
+    /// <c>Retry-After</c> header.
+    /// </summary>
+    public TimeSpan? RetryAfter { get; init; }
+
+    /// <summary>
+    /// Machine-readable facts about the refusal beyond its code, e.g. <c>until</c> on a kick. The gRPC
+    /// layer sends them as the <c>ErrorInfo</c>'s metadata.
+    /// </summary>
+    public IReadOnlyDictionary<string, string>? Metadata { get; init; }
+
     public static ApiException BadRequest(string code, string message) => new(ApiErrorKind.BadRequest, code, message);
     public static ApiException Unauthorized(string code, string message) => new(ApiErrorKind.Unauthorized, code, message);
     public static ApiException Forbidden(string code, string message) => new(ApiErrorKind.Forbidden, code, message);
@@ -27,6 +40,16 @@ public sealed class ApiException : Exception
     public static ApiException Conflict(string code, string message) => new(ApiErrorKind.Conflict, code, message);
     public static ApiException TooLarge(string code, string message) => new(ApiErrorKind.TooLarge, code, message);
     public static ApiException ServiceUnavailable(string code, string message) => new(ApiErrorKind.Unavailable, code, message);
+
+    /// <summary>
+    /// <c>rate_limited</c>: one request too many for now. RESOURCE_EXHAUSTED is the status a client
+    /// backs off on; the kind is named for its other use, a payload over a size limit.
+    /// </summary>
+    public static ApiException RateLimited(TimeSpan retryAfter, string message) =>
+        new(ApiErrorKind.TooLarge, "rate_limited", message)
+        {
+            RetryAfter = retryAfter < TimeSpan.FromSeconds(1) ? TimeSpan.FromSeconds(1) : retryAfter
+        };
 }
 
 /// <summary>

@@ -67,7 +67,8 @@ has to keep working for an owner who lost every device.
   `sessionIdleMinutes` (30) idle or 12 hours in all. At most 32 browsers; the oldest makes room.
 - **Throttled.** Setup, sign-in and password change are limited to 10 attempts a minute per address
   (`RequestThrottle.PerMinute`), which also bounds the CPU a password guesser can make PBKDF2 spend. A
-  wrong username takes as long to refuse as a wrong password.
+  wrong username takes as long to refuse as a wrong password. A refusal is a 429 with a `Retry-After`
+  header (seconds).
 - **Forgot the password?** `dashboard-reset` in the console (after a `yes`) deletes the account file,
   signs every browser out and prints a new setup code. Deleting the file by hand and restarting does the
   same.
@@ -96,6 +97,7 @@ seconds and keeps an hour of them, in memory, for the charts.
 | Accounts | Active, left with data kept, erased | `IUserStore.CountByStatusAsync` — a `COUNT(*)` in the relational stores |
 | Server | Version, protocol, start time, .NET, database provider, voice provider, attachments, TLS and identity fingerprints | `ServerIdentity`, the registered options |
 | Roles | Every role with its member count; an editor for its name and permissions; members, with remove and "give role" | `DashboardRoles` over `RoleService` — see [Roles](#roles) |
+| Removed members and invites | Removals in force, with "Let back in"; invites still usable, with "Withdraw"; "Make an invite" | `DashboardModeration` over `ModerationService` — see [Removing members and invites](#removing-members-and-invites) |
 | Storage | Encrypted files and their size, uploads not yet sent, free space on each volume the server writes to | `IAttachmentStore.GetStatisticsAsync`, `DriveInfo` |
 
 ### Roles
@@ -109,6 +111,18 @@ members are listed with a remove button, and "give role" finds an account by use
 chips on an account's card open that role. It goes through the `*FromConsoleAsync` methods of
 `RoleService`, so the built-in role rules, unique names and the last-owner guard still apply and the
 same role events are published. Every change is written to the dashboard audit log.
+
+### Removing members and invites
+
+The **Removed members and invites** card is the owner's [kick, ban and invite](members.md#removing-members-kick-and-ban)
+without a client. It lists the bans and kicks in force (member, kind, until when, reason, who), each with
+**Let back in**, and the invites still usable (created, expiry, uses against the maximum), each with
+**Withdraw**. **Make an invite** takes a number of people and days, and shows the code **once**, with a copy
+button. **Kick** and **Ban** controls appear under an active account found in the
+[recovery lookup](#recovering-an-account). It goes through the `*FromConsoleAsync` twins of `ModerationService`,
+so permission checks are skipped but the other rules (never an owner, never a member holding more) still apply,
+and every change is written to the audit log. The console has `kick`, `ban`, `unban`, `bans`, `invite`,
+`invites` and `invite-revoke`.
 
 ### The machine
 
@@ -164,7 +178,7 @@ The console has the same: `reclaim <user>`, `reclaims` to list, `reclaim-cancel 
 ## API
 
 All JSON, all on the dashboard's port, all scoped to it. Refusals are `{ "code", "message" }` with an
-HTTP status for their kind (400, 401, 403 `cross_origin`, 404, 409, 429 `rate_limited`).
+HTTP status for their kind (400, 401, 403 `cross_origin`, 404, 409, 429 `rate_limited`, with a `Retry-After` header in seconds).
 
 | Method and path | Needs | Does |
 |---|---|---|
@@ -186,6 +200,12 @@ HTTP status for their kind (400, 401, 403 `cross_origin`, 404, 409, 429 `rate_li
 | `POST /api/roles` | session | `{ name, permissions?, position? }` → creates a role |
 | `PATCH /api/roles/{id}` | session | Any of `name`, `permissions`, `position`; an absent field is kept, an empty `permissions` list clears them |
 | `DELETE /api/roles/{id}` | session | Deletes the role and takes it from everyone |
+| `GET /api/bans` | session | Removals in force |
+| `POST /api/accounts/{id}/removal` | session | `{ kind: "kick" \| "ban", hours, reason }` → removes an active account (`hours` for a kick) |
+| `DELETE /api/accounts/{id}/removal` | session | Lets the account back in |
+| `GET /api/invites` | session | Invites still usable, without the codes |
+| `POST /api/invites` | session | `{ maxUses, days }` → makes an invite; the only response that carries its code |
+| `DELETE /api/invites/{id}` | session | Withdraws one |
 | `POST /api/accounts/{userId}/roles/{roleId}` | session | Gives the account the role |
 | `DELETE /api/accounts/{userId}/roles/{roleId}` | session | Takes it away |
 

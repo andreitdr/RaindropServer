@@ -1,5 +1,6 @@
 using System.Data.Common;
 using Microsoft.Data.Sqlite;
+using RaindropServer.Data.Migrations;
 using RaindropServer.Data.Relational;
 
 namespace RaindropServer.Data.Sqlite;
@@ -16,9 +17,15 @@ public sealed class SqliteDatabaseDriver : RelationalDatabaseDriver
 {
     public override string Name => "sqlite";
 
+    protected override SqlDialect? Dialect => SqlDialect.Sqlite;
+
     protected override DbConnection CreateConnection(string connectionString) =>
         new SqliteConnection(connectionString);
 
+    /// <summary>
+    /// The baseline schema: frozen. Change the schema with a new migration in
+    /// <see cref="SchemaMigrations.All"/> instead of editing these statements.
+    /// </summary>
     protected override IReadOnlyList<string> SchemaStatements =>
     [
         // Write-ahead logging lets readers carry on during a write, which matters once several

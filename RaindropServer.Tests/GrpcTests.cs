@@ -46,7 +46,11 @@ public sealed class GrpcServer : IAsyncDisposable
         ServerIdentity? identity = null,
         Action<RaindropServer.Channels.ChannelOptions>? channels = null,
         Action<RaindropServer.Notifications.NotificationOptions>? notifications = null,
-        RaindropServer.Notifications.IPushGateway? pushGateway = null)
+        RaindropServer.Notifications.IPushGateway? pushGateway = null,
+        Action<RaindropServer.Security.RateLimitOptions>? rateLimits = null,
+        Action<RaindropServer.E2ee.E2eeOptions>? e2ee = null,
+        Action<UserOptions>? users = null,
+        TimeProvider? time = null)
     {
         var folder = Path.Combine(Path.GetTempPath(), $"raindrop-grpc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
@@ -66,12 +70,19 @@ public sealed class GrpcServer : IAsyncDisposable
         if (pushGateway is not null)
             services.AddSingleton(pushGateway);
 
+        // And the clock, for tests about time passing.
+        if (time is not null)
+            services.AddSingleton(time);
+
         services.AddRaindropServer(
+            configureUsers: users,
             configureChannels: channels,
             configureNotifications: notifications,
             configureVoice: configureVoice,
             configureEvents: events,
-            configureAttachments: attachments => attachments.StoragePath = Path.Combine(folder, "attachments"));
+            configureAttachments: attachments => attachments.StoragePath = Path.Combine(folder, "attachments"),
+            configureE2ee: e2ee,
+            configureRateLimits: rateLimits);
         services.AddRaindropGrpc();
         services.AddRaindropDatabase(database =>
         {
@@ -91,16 +102,23 @@ public sealed class GrpcServer : IAsyncDisposable
         return new GrpcServer(app, folder, channel);
     }
 
+    /// <summary>The password <see cref="RegisterAsync"/> gives every account.</summary>
+    public const string Password = "correct horse battery";
+
     /// <summary>Registers a member and returns their session token.</summary>
-    public async Task<(string Token, string UserId)> RegisterAsync(string? username = null)
+    public async Task<(string Token, string UserId)> RegisterAsync(string? username = null, string? inviteCode = null)
     {
         var userId = Guid.NewGuid().ToString("D");
-        var response = await new Proto.UserService.UserServiceClient(Channel).RegisterAsync(new Proto.RegisterRequest
+        var request = new Proto.RegisterRequest
         {
             UserId = userId,
             Username = username ?? $"u{Guid.NewGuid():N}"[..16],
-            Password = "correct horse battery"
-        });
+            Password = Password
+        };
+        if (inviteCode is not null)
+            request.InviteCode = inviteCode;
+
+        var response = await new Proto.UserService.UserServiceClient(Channel).RegisterAsync(request);
 
         return (response.Session.Token, userId);
     }
@@ -126,12 +144,12 @@ public sealed class GrpcServer : IAsyncDisposable
 public class GrpcTests
 {
     /// <summary>The error code a refusal carries, as clients read it: <c>ErrorInfo.reason</c>.</summary>
-    private static string ReasonOf(RpcException exception) =>
+    internal static string ReasonOf(RpcException exception) =>
         exception.GetRpcStatus()?.GetDetail<ErrorInfo>() is { Domain: RaindropInterceptor.ErrorDomain } info
             ? info.Reason
             : throw new Xunit.Sdk.XunitException($"No Raindrop ErrorInfo on {exception.Status}.");
 
-    private static async Task<RpcException> Refused(Func<Task> call) => await Assert.ThrowsAsync<RpcException>(call);
+    internal static async Task<RpcException> Refused(Func<Task> call) => await Assert.ThrowsAsync<RpcException>(call);
 
     // ── Who may call what ────────────────────────────────────────────────────
 
@@ -257,6 +275,49 @@ public class GrpcTests
     }
 
     [Fact]
+    public async Task A_member_who_posts_too_fast_is_told_how_long_to_wait()
+    {
+        await using var server = await GrpcServer.StartAsync(rateLimits: limits =>
+            limits.Changes = new RaindropServer.Security.RateLimit(burst: 2, perMinute: 6));
+        var (token, _) = await server.RegisterAsync();
+        var (other, _) = await server.RegisterAsync();
+        var channels = new Proto.ChannelService.ChannelServiceClient(server.Channel);
+
+        Task<Proto.CreateChannelResponse> Create(string as_) => channels.CreateChannelAsync(
+            new Proto.CreateChannelRequest { Type = "text", Name = $"c{Guid.NewGuid():N}"[..12] }, GrpcServer.As(as_)).ResponseAsync;
+
+        await Create(token);
+        await Create(token);
+        var limited = await Refused(() => Create(token));
+
+        Assert.Equal(StatusCode.ResourceExhausted, limited.StatusCode);
+        Assert.Equal("rate_limited", ReasonOf(limited));
+        var retry = limited.GetRpcStatus()!.GetDetail<RetryInfo>();
+        Assert.NotNull(retry);
+        Assert.InRange(retry.RetryDelay.ToTimeSpan(), TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(10));
+
+        // Another account has its own allowance, and reading is a different class of call.
+        await Create(other);
+        await channels.ListChannelsAsync(new Proto.ListChannelsRequest(), GrpcServer.As(token));
+    }
+
+    [Fact]
+    public async Task Registering_and_password_sign_in_are_limited_per_address()
+    {
+        await using var server = await GrpcServer.StartAsync(e2ee: e2ee => e2ee.AnonymousRequestsPerMinute = 3);
+        var users = new Proto.UserService.UserServiceClient(server.Channel);
+
+        await server.RegisterAsync();
+        await users.CheckUsernameAsync(new Proto.CheckUsernameRequest { Username = "somebody" });
+        await Refused(async () => await users.LoginAsync(new Proto.LoginRequest { Username = "nobody", Password = "wrong password" }));
+
+        var limited = await Refused(() => server.RegisterAsync());
+        Assert.Equal(StatusCode.ResourceExhausted, limited.StatusCode);
+        Assert.Equal("rate_limited", ReasonOf(limited));
+        Assert.NotNull(limited.GetRpcStatus()!.GetDetail<RetryInfo>());
+    }
+
+    [Fact]
     public async Task A_server_without_an_identity_key_refuses_device_sign_in()
     {
         await using var server = await GrpcServer.StartAsync();
@@ -301,7 +362,7 @@ public class GrpcTests
 
     // ── The event stream ─────────────────────────────────────────────────────
 
-    private static async Task<Proto.ServerEvent> NextAsync(
+    internal static async Task<Proto.ServerEvent> NextAsync(
         AsyncDuplexStreamingCall<Proto.ConnectRequest, Proto.ConnectResponse> stream,
         Proto.ServerEvent.EventOneofCase? skipUntil = null)
     {
@@ -317,7 +378,7 @@ public class GrpcTests
         throw new Xunit.Sdk.XunitException("The stream ended without the event.");
     }
 
-    private static async Task<RpcException> EndingAsync(AsyncDuplexStreamingCall<Proto.ConnectRequest, Proto.ConnectResponse> stream)
+    internal static async Task<RpcException> EndingAsync(AsyncDuplexStreamingCall<Proto.ConnectRequest, Proto.ConnectResponse> stream)
     {
         using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
 

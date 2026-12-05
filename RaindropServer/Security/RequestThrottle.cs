@@ -60,11 +60,11 @@ public sealed class RequestThrottle
             }
         }
 
+        DateTime windowEnds;
+        lock (_gate)
+            windowEnds = _windowStartedUtc + Window;
+
         if (_counts.AddOrUpdate(caller, 1, (_, count) => count + 1) > limit)
-        {
-            // RESOURCE_EXHAUSTED is the status a client backs off on; the kind is named for its
-            // other use, a payload over a size limit.
-            throw ApiException.TooLarge("rate_limited", "Too many requests from this address. Wait a minute and try again.");
-        }
+            throw ApiException.RateLimited(windowEnds - now, "Too many requests from this address. Wait a minute and try again.");
     }
 }

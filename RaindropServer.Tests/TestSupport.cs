@@ -28,7 +28,7 @@ public static class TestDatabases
         }
     }
 
-    /// <summary>A driver with its schema created, ready to make stores.</summary>
+    /// <summary>A driver with its schema created and migrated, ready to make stores.</summary>
     public static async Task<(IDatabaseDriver Driver, DatabaseOptions Options)> OpenAsync(string provider)
     {
         IDatabaseDriver driver = provider switch
@@ -46,6 +46,7 @@ public static class TestDatabases
         };
         var options = new DatabaseOptions { Provider = provider, ConnectionString = connection };
         await driver.EnsureSchemaAsync(options, CancellationToken.None);
+        await driver.MigrateSchemaAsync(options, CancellationToken.None);
         return (driver, options);
     }
 }

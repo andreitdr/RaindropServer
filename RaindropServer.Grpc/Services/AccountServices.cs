@@ -16,11 +16,13 @@ public sealed class ServerGrpcService : Proto.ServerService.ServerServiceBase
 {
     private readonly ServerIdentity _identity;
     private readonly NotificationOptions _notifications;
+    private readonly UserOptions _users;
 
-    public ServerGrpcService(ServerIdentity identity, NotificationOptions notifications)
+    public ServerGrpcService(ServerIdentity identity, NotificationOptions notifications, UserOptions users)
     {
         _identity = identity;
         _notifications = notifications;
+        _users = users;
     }
 
     [AllowAnonymous]
@@ -41,6 +43,8 @@ public sealed class ServerGrpcService : Proto.ServerService.ServerServiceBase
             response.TlsBindingSignature = Bytes(signature);
         if (_notifications.ActiveGateway is { } gateway)
             response.PushGatewayUrl = gateway.ToString();
+
+        response.Registration = RegistrationModeNames.Of(_users.Registration);
 
         return Task.FromResult(response);
     }
@@ -82,7 +86,8 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
                 OptionalBytes(request.HasCertificate, request.Certificate),
                 request.HasUsername ? request.Username : null,
                 request.HasAuthenticatorCode ? request.AuthenticatorCode : null,
-                request.HasClaimCode ? request.ClaimCode : null),
+                request.HasClaimCode ? request.ClaimCode : null,
+                request.HasInviteCode ? request.InviteCode : null),
             context.CancellationToken);
 
         return new Proto.CompleteAuthResponse { Session = session.ToProto() };
@@ -113,6 +118,7 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
     public override async Task<Proto.GetUserStatusResponse> GetUserStatus(
         Proto.GetUserStatusRequest request, ServerCallContext context)
     {
+        _throttle.Check(context.Caller());
         var state = await _users.GetStateAsync(Id(request.UserId, "user_id"), context.CancellationToken);
 
         var response = new Proto.GetUserStatusResponse { UserId = Text(state.UserId), State = UserState(state.State) };
@@ -128,6 +134,7 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
     public override async Task<Proto.CheckUsernameResponse> CheckUsername(
         Proto.CheckUsernameRequest request, ServerCallContext context)
     {
+        _throttle.Check(context.Caller());
         var result = await _users.CheckUsernameAsync(request.Username, context.CancellationToken);
 
         var response = new Proto.CheckUsernameResponse { Username = result.Username, Available = result.Available };
@@ -140,8 +147,11 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
     [AllowAnonymous]
     public override async Task<Proto.RegisterResponse> Register(Proto.RegisterRequest request, ServerCallContext context)
     {
+        _throttle.Check(context.Caller());
         var session = await _users.RegisterAsync(
-            new RegisterRequest(Id(request.UserId, "user_id"), request.Username, request.Password),
+            new RegisterRequest(
+                Id(request.UserId, "user_id"), request.Username, request.Password,
+                request.HasInviteCode ? request.InviteCode : null),
             context.CancellationToken);
 
         return new Proto.RegisterResponse { Session = session.ToProto() };
@@ -150,6 +160,8 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
     [AllowAnonymous]
     public override async Task<Proto.LoginResponse> Login(Proto.LoginRequest request, ServerCallContext context)
     {
+        // A password guess is exactly what this limit is for.
+        _throttle.Check(context.Caller());
         var session = await _users.LoginAsync(
             new LoginRequest(
                 OptionalId(request.HasUserId, request.UserId, "user_id"),
@@ -163,6 +175,7 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
     [AllowAnonymous]
     public override async Task<Proto.RejoinResponse> Rejoin(Proto.RejoinRequest request, ServerCallContext context)
     {
+        _throttle.Check(context.Caller());
         var session = await _users.RejoinAsync(
             new RejoinRequest(
                 OptionalId(request.HasUserId, request.UserId, "user_id"),
@@ -222,8 +235,13 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
 public sealed class MemberGrpcService : Proto.MemberService.MemberServiceBase
 {
     private readonly MemberService _members;
+    private readonly ModerationService _moderation;
 
-    public MemberGrpcService(MemberService members) => _members = members;
+    public MemberGrpcService(MemberService members, ModerationService moderation)
+    {
+        _members = members;
+        _moderation = moderation;
+    }
 
     public override async Task<Proto.ListMembersResponse> ListMembers(
         Proto.ListMembersRequest request, ServerCallContext context)
@@ -231,4 +249,61 @@ public sealed class MemberGrpcService : Proto.MemberService.MemberServiceBase
         var roster = await _members.ListAsync(context.Session(), context.CancellationToken);
         return new Proto.ListMembersResponse { Members = { roster.Members.Select(member => member.ToProto()) } };
     }
+
+    public override async Task<Proto.RemoveMemberResponse> RemoveMember(
+        Proto.RemoveMemberRequest request, ServerCallContext context)
+    {
+        var kind = request.Kind switch
+        {
+            Proto.RemovalKind.Kick => RemovalKind.Kick,
+            Proto.RemovalKind.Ban => RemovalKind.Ban,
+            _ => throw ApiException.BadRequest("invalid_removal", "Say whether this is a kick or a ban.")
+        };
+
+        var ban = await _moderation.RemoveAsync(
+            context.Session(), Id(request.UserId, "user_id"), kind,
+            request.Until?.ToDateTime(), request.HasReason ? request.Reason : null, context.CancellationToken);
+
+        return new Proto.RemoveMemberResponse { Ban = ban.ToProto() };
+    }
+
+    public override async Task<Proto.UnbanMemberResponse> UnbanMember(
+        Proto.UnbanMemberRequest request, ServerCallContext context) =>
+        new()
+        {
+            Changed = await _moderation.UnbanAsync(context.Session(), Id(request.UserId, "user_id"), context.CancellationToken)
+        };
+
+    public override async Task<Proto.ListBansResponse> ListBans(Proto.ListBansRequest request, ServerCallContext context)
+    {
+        var bans = await _moderation.ListBansAsync(context.Session(), context.CancellationToken);
+        return new Proto.ListBansResponse { Bans = { bans.Select(ban => ban.ToProto()) } };
+    }
+
+    public override async Task<Proto.CreateInviteResponse> CreateInvite(
+        Proto.CreateInviteRequest request, ServerCallContext context)
+    {
+        var created = await _moderation.CreateInviteAsync(
+            context.Session(),
+            request.HasMaxUses ? request.MaxUses : null,
+            request.ExpiresAt?.ToDateTime(),
+            context.CancellationToken);
+
+        return new Proto.CreateInviteResponse { Code = created.Code, Invite = created.Invite.ToProto() };
+    }
+
+    public override async Task<Proto.ListInvitesResponse> ListInvites(
+        Proto.ListInvitesRequest request, ServerCallContext context)
+    {
+        var invites = await _moderation.ListInvitesAsync(context.Session(), context.CancellationToken);
+        return new Proto.ListInvitesResponse { Invites = { invites.Select(invite => invite.ToProto()) } };
+    }
+
+    public override async Task<Proto.RevokeInviteResponse> RevokeInvite(
+        Proto.RevokeInviteRequest request, ServerCallContext context) =>
+        new()
+        {
+            Changed = await _moderation.RevokeInviteAsync(
+                context.Session(), Id(request.InviteId, "invite_id"), context.CancellationToken)
+        };
 }

@@ -101,8 +101,10 @@ See [Database modules](database-modules.md) for the driver architecture.
 - `provider` — the driver name to enable: `sqlite`, `postgres`, `sqlserver`, or a third-party driver's
   name. Case-insensitive.
 - `connectionString` — see the per-provider examples in [Database modules](database-modules.md#the-three-shipped-drivers).
-- `autoCreateSchema` — when `true`, missing tables/indexes are created on every startup (idempotent);
-  set `false` to manage schema separately.
+- `autoCreateSchema` — when `true`, missing tables/indexes are created on every startup (idempotent)
+  and pending [schema migrations](database-modules.md#schema-migrations) are applied. When `false`
+  the server only reads the schema status and refuses to start if the database is newer than this
+  build or has pending migrations; `ServerCli migrate --script` prints the pending SQL to run by hand.
 - `wipeOnStartup` — **development only.** When `true`, every table is dropped before the schema is
   (re)created, so the server starts from an empty database every time. No confirmation, no undo;
   said out loud as a startup warning whenever it's on. `RAINDROP_DEV_WIPE_DATABASE` overrides it —
@@ -121,6 +123,12 @@ See [Users](users.md) for the domain behavior these configure.
   authenticator or backup code, waits before it is let in (`E2eeOptions.RecoveryWait`; see
   [E2EE](e2ee.md#recovering-without-the-authenticator)). The account's devices are told and can cancel.
   `0` lets nobody in without a code; above 90 is an error, below one day a warning.
+- `registration` — who may make a new account: `open` (the default) or `invite`, where a new account needs a
+  valid invite code (`invite_required` / `invite_invalid`; see [Members](members.md#invites)). Anything else
+  is an error. Members who left on their own, and removed members whose removal is over, return without a
+  code. `GetServerInfo` sends it to clients. Environment variable `RAINDROP_REGISTRATION`.
+- `maximumKickDays` — the longest a kick may last (default 30; `UserOptions.MaximumKickDuration`). From one
+  hour to 365 days; a kick beyond it is `invalid_removal`.
 
 ### `channels`
 
@@ -301,6 +309,38 @@ it on):
   (or run `dashboard-reset`) to set the dashboard up again.
 - `sessionIdleMinutes` — how long a signed-in browser may sit idle; a sign-in lasts 12 hours at most.
 
+### `rateLimits`
+
+How often one caller may call. Signed-in calls are limited per **account** (every device and session of it
+shares the allowance, and signing in again does not refill it); anonymous calls per remote address.
+
+```json
+"rateLimits": {
+  "enabled": true,
+  "anonymousRequestsPerMinute": 60,
+  "messages": { "burst": 30, "perMinute": 120 },
+  "uploads":  { "burst": 20, "perMinute": 60 },
+  "changes":  { "burst": 15, "perMinute": 30 },
+  "default":  { "burst": 300, "perMinute": 1200 }
+}
+```
+
+- `enabled` — `false` switches off the per-account limits. The anonymous limit stays on.
+- `anonymousRequestsPerMinute` — the per-address limit shared by `BeginAuth`, `CompleteAuth`,
+  `RequestRecovery`, `GetSealedRoot`, `StartPairing`, `Register`, `Login`, `Rejoin`, `CheckUsername` and
+  `GetUserStatus`. `0` means unlimited and is a warning; a negative number is an error.
+- `messages`, `uploads`, `changes`, `default` — a token bucket per account and class. `burst` is how
+  many calls can go at once (at least 1); `perMinute` is the steady refill rate (`0` = unlimited, a
+  negative number is an error, a very low one a warning). Either may be left out to keep its default.
+  - `messages`: sending, deleting and reporting messages.
+  - `uploads`: `CreateUpload` and `Upload`; a stream counts once, so a resume costs one call.
+  - `changes`: channel and role changes, `ChangeUsername`, `ChangePassword`, and the member-removal and
+    invite calls.
+  - `default`: everything else signed in; `EventService.Connect` counts once per stream.
+
+A refusal is `rate_limited` with a `RetryInfo`, and the message says how long to wait. See
+[gRPC services](grpc-services.md#rate-limits).
+
 ## Environment variable overrides
 
 Used by the Docker container instead of editing `raindrop.json` directly:
@@ -329,6 +369,8 @@ Used by the Docker container instead of editing `raindrop.json` directly:
 | `RAINDROP_DASHBOARD_ENABLED` | `dashboard.enabled` |
 | `RAINDROP_DASHBOARD_URL` | `dashboard.url` — the Docker image sets `https://0.0.0.0:5002` |
 | `RAINDROP_DASHBOARD_ALLOWED_NETWORKS` | `dashboard.allowedNetworks`, as a comma-separated list |
+| `RAINDROP_RATE_LIMITS_ENABLED` | `rateLimits.enabled` |
+| `RAINDROP_REGISTRATION` | `users.registration` — `open` or `invite` |
 | `RAINDROP_DASHBOARD_CREDENTIALS_PATH` | `dashboard.credentialsPath` — the Docker image and `docker-compose.yml` point it at `/app/data/dashboard-account.json`, on the mounted volume |
 
 ## Startup validation
@@ -365,6 +407,7 @@ find, naming each problem by the setting path it lives at):
 | `LiveKitOptions.Validate` | the media server's address and credentials — see [Voice](voice.md#what-is-checked-at-startup) |
 | `NotificationOptions.Validate` | the push gateway's address (https), the timeout, and a gateway set while notifications are off (a warning) |
 | `DashboardOptions.Validate` | the dashboard's address and allowed networks — see [Owner dashboard](dashboard.md#who-can-reach-it) |
+| `RateLimitOptions.Validate` | a burst below 1, a negative `perMinute` (an error), a very low `perMinute` (a warning); `anonymousRequestsPerMinute` is checked by `ServerConfig` (negative is an error, 0 a warning) |
 | `ServerHostOptions.Validate` | the listening addresses, extra listeners such as the dashboard's (https, on a port of their own), and the certificate against the names they promise |
 
 A **misspelled setting is an error, not a shrug**. JSON deserialization ignores a name it does not
@@ -410,6 +453,10 @@ as the server starts. `deploy.sh` runs it on the new image before replacing the 
 ([Deploying](deployment.md#what-a-deploy-does)). At startup the console also prints a `Notifications:`
 line: off, on without phone pushes, or on with the gateway's address.
 
+`ServerCli migrate --script` prints the schema migrations the configured database has not applied yet, as
+SQL (with the ledger inserts), and exits: 0, or 1 on a problem. It changes nothing. See
+[Schema migrations](database-modules.md#schema-migrations).
+
 ## The owner console
 
 Once the server is running with a TTY attached, [`ServerCli/Program.cs`](../ServerCli/Program.cs) runs
@@ -418,7 +465,7 @@ an interactive console on the main thread:
 | Command | Does |
 |---|---|
 | `drivers` | Lists installed database modules and which one is enabled |
-| `db` | Shows the active database provider and retention window |
+| `db` | Shows the active database provider, retention window, schema version and pending migrations |
 | `fingerprint` | Prints the TLS fingerprint for clients to pin |
 | `roles` | Lists this server's roles and what each grants |
 | `grant <user> <role>` | Gives a member a role |
@@ -430,6 +477,13 @@ an interactive console on the main thread:
 | `dashboard-reset` | Forgets the dashboard's username and password, signs every browser out and prints a new setup code, after a typed `yes` |
 | `events` | Shows how many clients have the [event stream](events.md) open |
 | `voice` | Lists who is in which [voice call](voice.md), and whether they are connecting, muted or deafened |
+| `kick <user> <time>` | Removes a member for a while (`30m`, `2h`, `3d`, `1w`), after a typed `yes` — see [Members](members.md#removing-members-kick-and-ban) |
+| `ban <user> [reason]` | Bans a member until you lift it, after a typed `yes` |
+| `unban <user>` | Lifts a kick or a ban |
+| `bans` | Lists the removals in force |
+| `invite [uses] [days]` | Makes an [invite](members.md#invites) and prints its code, **once** |
+| `invites` | Lists the invites still usable (never the codes) |
+| `invite-revoke <id>` | Withdraws an invite |
 | `attachments` | Shows the [attachment](attachments.md) folder, how many files are stored and how much room they take, and uploads waiting to be sent |
 | `reports` | Shows the most recently [reported messages](messages.md#reporting-an-encrypted-message) (the latest 20) |
 | `purge-plaintext` | Deletes every message stored before end-to-end encryption, and the deleted-message archive, after a typed `yes` |

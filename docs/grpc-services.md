@@ -36,7 +36,7 @@ marked anonymous.
 |---|---|---|
 | `ServerService` (`server.proto`) | `GetServerInfo` *(anonymous)* | [Transport security](transport-security.md) |
 | `UserService` (`users.proto`) | `GetUserStatus`, `CheckUsername`, `Register`, `Login`, `Rejoin` *(all anonymous)*, `Logout`, `GetMe`, `LookupUser`, `ChangePassword`, `ChangeUsername`, `LeaveServer` | [Users](users.md#user-api) |
-| `MemberService` (`members.proto`) | `ListMembers` | [Members](members.md#member-api) |
+| `MemberService` (`members.proto`) | `ListMembers`, `RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites`, `RevokeInvite` | [Members](members.md#member-api) |
 | `RoleService` (`roles.proto`) | `ListRoles`, `GetMyRoles`, `ListPermissions`, `GetRole`, `CreateRole`, `UpdateRole`, `DeleteRole`, `GetMemberRoles`, `AssignRole`, `UnassignRole` | [Roles & permissions](roles-and-permissions.md#role-api) |
 | `ChannelService` (`channels.proto`) | `ListChannels`, `GetChannel`, `CreateChannel`, `RenameChannel`, `DeleteChannel` | [Channels](channels.md#channel-api) |
 | `TextChannelService` (`text.proto`) | `SendMessage`, `SendEncryptedMessage`, `GetHistory`, `DeleteMessage`, `ReportMessage`, `ListReports` | [Messages](messages.md#message-api) |
@@ -58,6 +58,8 @@ shape (unary, client, server and duplex streaming):
   - An unknown or lapsed token gives `invalid_session`.
   - The handler only runs once the caller is resolved, and reads the session with
     `context.Session()`.
+  - Then the account's rate limit is applied: one token from the bucket for the method's class
+    (see [Rate limits](#rate-limits)).
 - A method marked `[AllowAnonymous]` skips this step. The interceptor reads the attribute from the
   endpoint metadata ASP.NET Core attaches to each gRPC method, so the marker sits on the override
   itself. Eleven RPCs carry it: the handshake, the five password sign-in calls,
@@ -82,6 +84,10 @@ trailer (domain `raindrop`). Clients branch on the reason, never on the status.
 | `ServiceUnavailable` | `UNAVAILABLE` |
 | anything that is not an `ApiException` | `INTERNAL`, reason `internal_error` |
 
+An `ApiException` can also carry `Metadata` and `RetryAfter`. The interceptor puts the metadata into
+`ErrorInfo.metadata` and, when `RetryAfter` is set, adds a `google.rpc.RetryInfo` detail (`retry_delay`)
+next to the `ErrorInfo`. `rate_limited` refusals use it to say how long to wait.
+
 For an unexpected exception, the interceptor logs it to the server's console. The client gets only
 the generic message. Every reason the server produces is listed in
 [RaindropProto's errors doc](../../RaindropProto/docs/errors.md).
@@ -103,6 +109,28 @@ null. Examples:
 `AddRaindropGrpc` sets the largest message either side may send to 1 MiB
 (`GrpcServiceCollectionExtensions.MaximumMessageBytes`). Every call is far smaller except attachment
 frames, which are `AttachmentGrpcService.FrameBytes` (256 KiB).
+
+## Rate limits
+
+Two limits apply, both answering `rate_limited` (`RESOURCE_EXHAUSTED`) with a `RetryInfo`:
+
+- **Signed-in calls, per account.** `AccountRateLimiter` keeps a token bucket per (account, policy class)
+  in memory, refilled lazily from `TimeProvider`; full idle buckets are swept every 5 minutes. All of an
+  account's devices and sessions share one allowance, and signing in again does not refill it.
+  [`RateLimitPolicies`](../RaindropServer.Grpc/RateLimitPolicies.cs) maps each full method name to a class:
+  - `messages`: `SendMessage`, `SendEncryptedMessage`, `DeleteMessage`, `ReportMessage`.
+  - `uploads`: `CreateUpload` and `Upload`. A stream counts once, so resuming costs one call.
+  - `changes`: creating, renaming and deleting channels; creating, updating, deleting, assigning and
+    unassigning roles; `ChangeUsername`, `ChangePassword`; and the member-removal and invite calls.
+  - `default`: every other signed-in call (`EventService.Connect` counts once per stream).
+
+  The message is "You are doing that too often. Wait N second(s) and try again."
+- **Anonymous calls, per address.** `RequestThrottle` allows 60 a minute per remote address across
+  `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot`, `StartPairing`, `Register`, `Login`,
+  `Rejoin`, `CheckUsername` and `GetUserStatus`. `GetServerInfo` (the handshake) is not counted, nor is
+  the polled `TakePairingApproval`.
+
+The numbers are the `rateLimits` section of [`raindrop.json`](configuration.md#ratelimits).
 
 ## The one route that is not gRPC
 
@@ -138,7 +166,7 @@ The transport lives in
 Every method uses `TryAdd*`, so a service registered before it runs wins. That is how a host swaps in
 a custom `IPermissionResolver` or `IPresenceTracker` before calling the umbrella method.
 
-### `AddRaindropServer(configureUsers?, configureChannels?, configureRoles?, configureEvents?, configureVoice?, configureAttachments?, configureE2ee?, configureNotifications?)`
+### `AddRaindropServer(configureUsers?, configureChannels?, configureRoles?, configureEvents?, configureVoice?, configureAttachments?, configureE2ee?, configureNotifications?, configureRateLimits?)`
 
 The umbrella call for the domain. It registers, in order:
 1. routing and `AddRaindropEvents`
@@ -146,6 +174,7 @@ The umbrella call for the domain. It registers, in order:
 3. `AddRaindropAttachments` and `AddRaindropChannels`
 4. `AddRaindropVoice` and `AddRaindropE2ee`
 5. `AddRaindropNotifications`, which takes `configureNotifications`
+6. `AddRaindropRateLimits`, which takes `configureRateLimits`
 
 Attachments go before channels because text channels fill in a refusing `IMessageAttachments` when
 nothing registered one first. It registers no transport, and a database module still has to be enabled
@@ -195,7 +224,7 @@ by `InitializeRaindropDatabaseAsync`. See [Roles & permissions](roles-and-permis
 
 Registers:
 - `IPresenceTracker` (`StreamPresenceTracker`: online while an event stream is open)
-- `MemberService`
+- `MemberService`, `ModerationService`, `ModerationAdmission` (the default `IAdmissionPolicy`)
 - `PresenceBroadcaster`, as both an `ISessionListener` and an `IEventStreamListener`
 
 See [Members](members.md).
@@ -272,8 +301,10 @@ it creates as singletons. **Nothing is persisted until this is called.** See
 ### `InitializeRaindropDatabaseAsync()`
 
 It has two jobs:
-1. Create any missing tables (`driver.EnsureSchemaAsync`, only when `DatabaseOptions.AutoCreateSchema`
-   is set).
+1. Create any missing tables (`driver.EnsureSchemaAsync`) and apply pending schema migrations
+   (`driver.MigrateSchemaAsync`), only when `DatabaseOptions.AutoCreateSchema` is set. When it is not,
+   only read the schema status and refuse to start if the database is newer than the build or has
+   pending migrations.
 2. Seed the two built-in roles if they don't exist yet (`RoleService.EnsureBuiltInRolesAsync`).
 
 It must be called **before** `ServerHost.Start`, on the registered service instances directly (not

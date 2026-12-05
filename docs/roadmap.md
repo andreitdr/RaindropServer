@@ -37,6 +37,8 @@ useful end to end:
 | Transport | TLS always (no plain-HTTP mode), self-signed by default, fingerprint pinning, a P-256 server identity key | [Transport security](transport-security.md) |
 | Configuration | `raindrop.json`, `RAINDROP_*` overrides, startup checks, the owner console | [Configuration](configuration.md) |
 | Deployment | Docker image, Compose stack with Postgres/SQL Server and LiveKit, `deploy.sh` over SSH with backups, rollback, a remembered target (`deploy.local.env`), a server setup step and a `ServerCli check` before the swap | [Local development & Docker](local-development-and-docker.md), [Deployment](deployment.md) |
+| Schema migrations | A frozen baseline (`EnsureSchemaAsync`) plus numbered migrations recorded in a ledger table, each in its own transaction, a refusal to start on a database newer than the build, and `ServerCli migrate --script` to print pending SQL (migrations 1 and 2 are the first real ones: the ban and invite tables) | [Database modules](database-modules.md#schema-migrations) |
+| Kick, ban and invites | Server-level removal of a member (`kick_members`, `ban_members`): a kick for up to `users.maximumKickDays`, a ban until lifted, both ending the member's streams (`removed_from_server`) and committing them out of every channel's group; invite codes (`create_invites`) and an invite-only mode (`users.registration`), behind an `IAdmissionPolicy` seam; console commands and a dashboard card. Known limit: someone banned can make a new identity, which on an invite-only server needs a new invite | [Members](members.md#removing-members-kick-and-ban) |
 | CI | Build + test on every push to `main`, self-contained packages for Linux/macOS/Windows on a version tag | [CI & releases](ci-and-releases.md) |
 | Device-key sign-in | `BeginAuth` / `CompleteAuth`: a device signs a one-time challenge bound to this server's identity key and gets a session already bound to it; registers passwordless accounts and new devices of an existing identity. **The client signs in this way only; the password calls remain for now and nothing in the app calls them** | [Users](users.md#signing-in-with-a-device-key) |
 | Identity vault, authenticator, pairing relay | Sealed root and vault storage with anonymous lookup by recovery id; a TOTP authenticator (with one-time backup codes and a lockout) required of a device new to an account; an anonymous relay for pairing a device that has no account; a per-address limit on session-less calls; a wait (a week by default, `users.recoveryWaitDays`) after which a device holding the identity key gets in without an authenticator code, which the account's devices are told about and can cancel; the owner's `reclaim` claim code, with which a new identity takes over an account whose holder lost everything. **In use by the client; checked on SQLite and PostgreSQL; the SQL Server table definitions are untested** | [E2EE](e2ee.md#identity-vault-authenticator-and-pairing) |
@@ -55,8 +57,6 @@ each channel's MLS group through this delivery service. See
 - **Per-channel permission overrides.** Permissions are resolved server-wide;
   `RolePermissionResolver` is the single seam where overrides would go, and nothing outside it would
   change. [Roles & permissions](roles-and-permissions.md)
-- **Invites, bans and kicks.** Joining is registration, gated by `firstMemberBecomesOwner` and the
-  `everyone` role; there is no way to remove a member other than their own `leave`.
 - **Avatars and profiles.** A member is a username and a GUID.
 
 ### Voice
@@ -68,10 +68,6 @@ each channel's MLS group through this delivery service. See
   message cannot be revealed to moderators yet. [Attachments](attachments.md)
 
 ### Protocol and storage
-- **Schema migrations.** `EnsureSchemaAsync` only ever creates what is missing — it never alters an
-  existing table. Permissions are a `long` and presence/attachment states are text precisely so the
-  usual reasons to migrate do not arise, but changing an existing column still means doing it by
-  hand. [Database modules](database-modules.md)
 - **Event replay / resume.** A client that reconnects gets `ready` and re-reads state; nothing is
   replayed from a cursor. [Events](events.md)
 - **`EventOptions` in `raindrop.json`.** They are passed as `configureEvents` in code only.
@@ -83,7 +79,7 @@ each channel's MLS group through this delivery service. See
   and resource use to a person, but there is nothing for a monitoring system to scrape, and no history
   past the last hour. A reverse proxy cannot add them, since it has to pass TLS through untouched.
   `ServerCli probe` is the nearest thing to a health check; a gRPC health service (`grpc.health.v1`)
-  would be the natural one. Rate limiting covers the session-less calls and the dashboard's sign-in only.
+  would be the natural one. Rate limiting covers the session-less calls, the dashboard's sign-in and, per account, signed-in calls ([configuration](configuration.md#ratelimits)).
 - **Automated backups.** `deploy.sh` snapshots before a deploy; scheduled backups are the owner's
   job. [Deployment](deployment.md)
 

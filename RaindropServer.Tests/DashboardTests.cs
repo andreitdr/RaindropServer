@@ -583,6 +583,55 @@ public class DashboardHttpTests
     }
 
     [Fact]
+    public async Task The_owner_removes_members_lets_them_back_and_manages_invites()
+    {
+        await using var server = await DashboardServer.StartAsync();
+        await server.RegisterAsync();
+        var member = await server.RegisterAsync();
+        var browser = await SignedInAsync(server);
+
+        var kicked = await browser.PostAsync($"/api/accounts/{member.UserId}/removal", new { kind = "kick", hours = 2, reason = "cool off" });
+        Assert.Equal(HttpStatusCode.OK, kicked.StatusCode);
+        var bans = await browser.JsonAsync("/api/bans");
+        var ban = Assert.Single(bans.EnumerateArray());
+        Assert.Equal("kick", ban.GetProperty("kind").GetString());
+        Assert.Equal("cool off", ban.GetProperty("reason").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await browser.SendAsync(HttpMethod.Delete, $"/api/accounts/{member.UserId}/removal")).StatusCode);
+        Assert.Empty((await browser.JsonAsync("/api/bans")).EnumerateArray());
+
+        var created = await browser.PostAsync("/api/invites", new { maxUses = 3, days = 7 });
+        var invite = await created.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Matches("^[0-9A-Z]{4}(-[0-9A-Z]{4}){3}$", invite.GetProperty("code").GetString()!);
+        var inviteId = invite.GetProperty("invite").GetProperty("inviteId").GetString();
+        Assert.Contains((await browser.JsonAsync("/api/invites")).EnumerateArray(),
+            listed => listed.GetProperty("inviteId").GetString() == inviteId);
+
+        Assert.Equal(HttpStatusCode.OK, (await browser.SendAsync(HttpMethod.Delete, $"/api/invites/{inviteId}")).StatusCode);
+        Assert.Empty((await browser.JsonAsync("/api/invites")).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Guessing_the_setup_code_is_limited_and_told_when_to_come_back()
+    {
+        await using var server = await DashboardServer.StartAsync();
+        var browser = server.OnDashboardPort();
+        browser.Origin = "http://localhost";
+
+        HttpResponseMessage? limited = null;
+        for (var attempt = 0; attempt < 20 && limited is null; attempt++)
+        {
+            var response = await browser.PostAsync("/api/setup", new { code = "AAAA-AAAA-AAAA", username = "x", password = "correct horse battery" });
+            if (response.StatusCode == HttpStatusCode.TooManyRequests)
+                limited = response;
+        }
+
+        Assert.NotNull(limited);
+        Assert.Equal("rate_limited", await CodeOf(limited));
+        Assert.NotNull(limited.Headers.RetryAfter?.Delta);
+    }
+
+    [Fact]
     public async Task Signed_in_the_owner_sees_the_accounts_and_sessions_the_server_has()
     {
         await using var server = await DashboardServer.StartAsync();

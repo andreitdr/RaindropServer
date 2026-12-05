@@ -39,6 +39,9 @@ name, not as that number (see [Storage](#storage)). The permissions today:
 | `RenameChannels` | `rename_channels` | Rename existing channels |
 | `DeleteChannels` | `delete_channels` | Delete channels, and everything inside them. Also what makes somebody a manager of a channel's end-to-end encrypted group: reset it without a report, read who reset it and whose commit broke it, and ban a device or account from it ([E2EE](e2ee.md#recovering-a-broken-group)) |
 | `ManageRoles` | `manage_roles` | Create roles and hand them out to members |
+| `KickMembers` | `kick_members` | Kick a member off the server for a while, and lift a kick (category `moderation`). Not a default member permission. See [Members](members.md#removing-members-kick-and-ban) |
+| `BanMembers` | `ban_members` | Ban a member from the server until someone lifts it, and lift a ban (`moderation`). Not a default member permission |
+| `CreateInvites` | `create_invites` | Make, list and withdraw [invites](members.md#invites) (`administration`). Not a default member permission |
 | `Administrator` | `administrator` | Every permission, including ones added later |
 
 Two conventions hold everywhere in the codebase:
@@ -55,6 +58,11 @@ Two conventions hold everywhere in the codebase:
   into every permission this build has, so an administrator is never refused something merely because
   the bit for it wasn't set when their role was written. That's what keeps the built-in owner role
   correct as the enum grows over time.
+
+`kick_members`, `ban_members` and `create_invites` are listed with the other "dangerous" permissions that
+`RoleOptions` warns about if they are made defaults for everyone. Removing a member is further bound by
+[who may be removed](members.md#removing-members-kick-and-ban): never yourself, an owner, or someone holding
+a permission the caller lacks.
 
 ## Storage
 

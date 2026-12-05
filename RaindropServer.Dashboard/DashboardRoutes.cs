@@ -24,6 +24,7 @@ internal sealed class DashboardRoutes(
     DashboardSampler sampler,
     DashboardRecovery recovery,
     DashboardRoles roles,
+    DashboardModeration moderation,
     DashboardOptions options) : IRouteContributor
 {
     /// <summary>The cookie a signed-in browser holds. <c>__Host-</c>: https only, this host only, path /.</summary>
@@ -152,6 +153,25 @@ internal sealed class DashboardRoutes(
 
         Owner(app.MapDelete("/api/accounts/{userId:guid}/roles/{roleId:guid}", async (Guid userId, Guid roleId, HttpContext context, CancellationToken cancellationToken) =>
             Results.Ok(await roles.UnassignAsync(userId, roleId, Session(context).Username, cancellationToken))));
+
+        // ── Removing members, and invites ──
+        Owner(app.MapGet("/api/bans", async (CancellationToken cancellationToken) =>
+            Results.Ok(await moderation.ListBansAsync(cancellationToken))));
+
+        Owner(app.MapPost("/api/accounts/{userId:guid}/removal", async (Guid userId, DashboardRemoval request, HttpContext context, CancellationToken cancellationToken) =>
+            Results.Ok(await moderation.RemoveAsync(userId, request, Session(context).Username, cancellationToken))));
+
+        Owner(app.MapDelete("/api/accounts/{userId:guid}/removal", async (Guid userId, HttpContext context, CancellationToken cancellationToken) =>
+            Results.Ok(new { changed = await moderation.UnbanAsync(userId, Session(context).Username, cancellationToken) })));
+
+        Owner(app.MapGet("/api/invites", async (CancellationToken cancellationToken) =>
+            Results.Ok(await moderation.ListInvitesAsync(cancellationToken))));
+
+        Owner(app.MapPost("/api/invites", async (DashboardCreateInvite request, HttpContext context, CancellationToken cancellationToken) =>
+            Results.Ok(await moderation.CreateInviteAsync(request, Session(context).Username, cancellationToken))));
+
+        Owner(app.MapDelete("/api/invites/{inviteId:guid}", async (Guid inviteId, HttpContext context, CancellationToken cancellationToken) =>
+            Results.Ok(new { changed = await moderation.RevokeInviteAsync(inviteId, Session(context).Username, cancellationToken) })));
     }
 
     // ── Filters ──────────────────────────────────────────────────────────────
@@ -192,6 +212,10 @@ internal sealed class DashboardRoutes(
                 ApiErrorKind.TooLarge => StatusCodes.Status429TooManyRequests,
                 _ => StatusCodes.Status503ServiceUnavailable
             };
+
+            if (ex.RetryAfter is { } wait)
+                context.HttpContext.Response.Headers.RetryAfter =
+                    Math.Ceiling(wait.TotalSeconds).ToString("0", System.Globalization.CultureInfo.InvariantCulture);
 
             return Results.Json(new { code = ex.Code, message = ex.Message }, statusCode: status);
         }

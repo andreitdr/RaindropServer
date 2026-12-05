@@ -7,11 +7,13 @@ using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
 using RaindropServer.Configuration;
 using RaindropServer.Data;
+using RaindropServer.Data.Migrations;
 using RaindropServer.E2ee;
 using RaindropServer.Events;
 using RaindropServer.Members;
 using RaindropServer.Notifications;
 using RaindropServer.Roles;
+using RaindropServer.Security;
 using RaindropServer.Users;
 
 namespace RaindropServer;
@@ -36,6 +38,7 @@ public static class ServiceCollectionExtensions
     /// <param name="configureAttachments">Optionally adjusts which files members may add to messages.</param>
     /// <param name="configureE2ee">Optionally adjusts end-to-end encryption limits and the recovery wait.</param>
     /// <param name="configureNotifications">Optionally sets where phone pushes go.</param>
+    /// <param name="configureRateLimits">Optionally adjusts how often one signed-in account may call the server.</param>
     /// <remarks>
     /// A database module still has to be enabled with <see cref="AddRaindropDatabase(IServiceCollection, Action{DatabaseOptions})"/>
     /// before the server can do anything with users.
@@ -49,9 +52,11 @@ public static class ServiceCollectionExtensions
         Action<VoiceOptions>? configureVoice = null,
         Action<AttachmentOptions>? configureAttachments = null,
         Action<E2eeOptions>? configureE2ee = null,
-        Action<NotificationOptions>? configureNotifications = null)
+        Action<NotificationOptions>? configureNotifications = null,
+        Action<RateLimitOptions>? configureRateLimits = null)
     {
         services.AddRouting();
+        services.AddRaindropRateLimits(configureRateLimits);
         services.AddRaindropEvents(configureEvents);
         services.AddRaindropUsers(configureUsers);
         services.AddRaindropRoles(configureRoles);
@@ -64,6 +69,24 @@ public static class ServiceCollectionExtensions
         services.AddRaindropVoice(configureVoice);
         services.AddRaindropE2ee(configureE2ee);
         services.AddRaindropNotifications(configureNotifications);
+
+        return services;
+    }
+
+    /// <summary>
+    /// Registers the per-account limits on signed-in calls (<see cref="AccountRateLimiter"/>). Called for
+    /// you by <see cref="AddRaindropServer"/>; the transport decides which class each call is in.
+    /// </summary>
+    public static IServiceCollection AddRaindropRateLimits(
+        this IServiceCollection services, Action<RateLimitOptions>? configure = null)
+    {
+        var options = services.FindInstance<RateLimitOptions>() ?? new RateLimitOptions();
+        configure?.Invoke(options);
+
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton(options);
+        services.TryAddSingleton(sp => new AccountRateLimiter(
+            sp.GetRequiredService<RateLimitOptions>(), sp.GetRequiredService<TimeProvider>()));
 
         return services;
     }
@@ -229,6 +252,11 @@ public static class ServiceCollectionExtensions
         services.AddRaindropEvents();
         services.TryAddSingleton<IPresenceTracker, StreamPresenceTracker>();
         services.TryAddSingleton<MemberService>();
+
+        // Removing members and inviting new ones; the admission policy is the door both rely on.
+        services.TryAddSingleton(TimeProvider.System);
+        services.TryAddSingleton<ModerationService>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IAdmissionPolicy, ModerationAdmission>());
 
         // Presence is derived from event streams, which close when their session ends, so a change to
         // either is what a roster needs to hear about.
@@ -452,13 +480,15 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(driver.CreateReadMarkerStore(options));
         services.AddSingleton(driver.CreateNotificationMuteStore(options));
         services.AddSingleton(driver.CreatePushTargetStore(options));
+        services.AddSingleton(driver.CreateServerBanStore(options));
+        services.AddSingleton(driver.CreateInviteStore(options));
 
         return services;
     }
 
     /// <summary>
-    /// Gets the persistence ready: creates any missing tables and indexes for the enabled database
-    /// module, then seeds the two built-in roles if this server has never had them. Call this once,
+    /// Gets the persistence ready: creates any missing tables and indexes of the baseline schema for the
+    /// enabled database module, applies the schema migrations it has not had yet, then seeds the two built-in roles if this server has never had them. Call this once,
     /// before <see cref="ServerHost.Start"/>, so both are in place before the first request arrives —
     /// in particular so that the owner role exists by the time the first UUID can register.
     /// </summary>
@@ -482,7 +512,27 @@ public static class ServiceCollectionExtensions
         }
 
         if (options.AutoCreateSchema)
+        {
             await driver.EnsureSchemaAsync(options, cancellationToken);
+
+            var migrated = await driver.MigrateSchemaAsync(options, cancellationToken);
+            foreach (var migration in migrated.Applied)
+                Console.WriteLine($"[raindrop] Applied schema migration {migration}.");
+        }
+        else
+        {
+            // Somebody else changes this database's schema, so the server only checks that they have.
+            var status = await driver.GetSchemaStatusAsync(options, cancellationToken);
+            if (status.IsNewerThanServer)
+                throw new SchemaVersionException(
+                    $"The database is at schema version {status.CurrentVersion}, newer than this build knows " +
+                    $"({status.LatestVersion}). Run a newer build, or restore a backup from before the upgrade.");
+            if (status.Pending.Count > 0)
+                throw new SchemaVersionException(
+                    $"The database is at schema version {status.CurrentVersion} and this build needs {status.LatestVersion}: " +
+                    $"{string.Join(", ", status.Pending)} have not been applied. database.autoCreateSchema is off, " +
+                    "so the server does not change the schema itself; 'ServerCli migrate --script' prints the SQL to apply.");
+        }
 
         await services.SeedRaindropRolesAsync(cancellationToken);
     }

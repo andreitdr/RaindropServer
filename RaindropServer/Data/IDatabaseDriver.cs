@@ -2,7 +2,9 @@ using RaindropServer.Attachments;
 using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
+using RaindropServer.Data.Migrations;
 using RaindropServer.E2ee;
+using RaindropServer.Members;
 using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using RaindropServer.Users;
@@ -129,10 +131,40 @@ public interface IDatabaseDriver
         throw new NotSupportedException($"The '{Name}' database driver does not support push targets.");
 
     /// <summary>
-    /// Creates any missing tables and indexes. Must be idempotent: it runs on every startup unless
-    /// <see cref="DatabaseOptions.AutoCreateSchema"/> is turned off.
+    /// Creates the persistence for the server's ban list. Same default as <see cref="CreateDeviceStore"/>.
+    /// </summary>
+    IServerBanStore CreateServerBanStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support removing members.");
+
+    /// <summary>
+    /// Creates the persistence for invites. Same default as <see cref="CreateDeviceStore"/>.
+    /// </summary>
+    IInviteStore CreateInviteStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support invites.");
+
+    /// <summary>
+    /// Creates any missing tables and indexes of the baseline schema — the schema as it stood before
+    /// migrations existed, frozen since; every later change is a migration (<see cref="MigrateSchemaAsync"/>).
+    /// Must be idempotent: it runs on every startup unless <see cref="DatabaseOptions.AutoCreateSchema"/>
+    /// is turned off.
     /// </summary>
     Task EnsureSchemaAsync(DatabaseOptions options, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Where the database stands against this build's schema migrations
+    /// (<see cref="SchemaMigrations.All"/>), changing nothing. The default says there are none to run,
+    /// so a driver that is not relational still loads.
+    /// </summary>
+    Task<SchemaStatus> GetSchemaStatusAsync(DatabaseOptions options, CancellationToken cancellationToken) =>
+        Task.FromResult(SchemaStatus.Unversioned);
+
+    /// <summary>
+    /// Applies the schema migrations the database has not had yet, after <see cref="EnsureSchemaAsync"/>
+    /// has created the baseline. Refuses (<see cref="SchemaVersionException"/>) a database a newer build
+    /// has migrated. Same default as <see cref="GetSchemaStatusAsync"/>.
+    /// </summary>
+    Task<SchemaMigrationResult> MigrateSchemaAsync(DatabaseOptions options, CancellationToken cancellationToken) =>
+        Task.FromResult(SchemaMigrationResult.None);
 
     /// <summary>
     /// Drops every table this driver owns, if present — the dev-only counterpart to

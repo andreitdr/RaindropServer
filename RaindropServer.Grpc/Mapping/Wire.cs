@@ -70,6 +70,7 @@ internal static class Wire
         StateNames.Active => Proto.UserState.Active,
         StateNames.LeftPreserved => Proto.UserState.LeftPreserved,
         StateNames.Erased => Proto.UserState.Erased,
+        StateNames.Removed => Proto.UserState.Removed,
         _ => Proto.UserState.Unspecified
     };
 

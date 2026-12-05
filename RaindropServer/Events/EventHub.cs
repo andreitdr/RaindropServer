@@ -137,6 +137,16 @@ public sealed class EventHub : IEventPublisher, IEventConnectionRegistry, ISessi
         return Task.CompletedTask;
     }
 
+    /// <inheritdoc />
+    public void CloseUser(Guid userId, EventCloseReason reason)
+    {
+        foreach (var connection in _connections.Values)
+        {
+            if (connection.Session.UserId == userId)
+                connection.Close(reason);
+        }
+    }
+
     // ── IEventPublisher ──────────────────────────────────────────────────────
 
     /// <inheritdoc />

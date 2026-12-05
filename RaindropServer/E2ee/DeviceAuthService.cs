@@ -20,7 +20,7 @@ public sealed record AuthChallengeResponse(byte[] Nonce, DateTime ExpiresAtUtc);
 /// <param name="ClaimCode">A claim code from the server's owner (<see cref="AccountClaimService"/>): the device's new identity takes the account over.</param>
 public sealed record CompleteAuthRequest(
     Guid UserId, Guid DeviceId, byte[] Nonce, byte[] Signature, byte[]? Certificate, string? Username,
-    string? AuthenticatorCode = null, string? ClaimCode = null);
+    string? AuthenticatorCode = null, string? ClaimCode = null, string? InviteCode = null);
 
 /// <param name="UserId">The account the device wants to join.</param>
 /// <param name="DeviceId">The device asking.</param>
@@ -164,11 +164,16 @@ public sealed class DeviceAuthService
             if (proof.Registered)
                 throw Refused();
 
-            user = await _accounts.RegisterForDeviceAsync(request.UserId, request.Username, cancellationToken);
+            user = await _accounts.RegisterForDeviceAsync(
+                request.UserId, request.Username, cancellationToken, request.InviteCode);
             await _deviceService.RegisterCertificateAsync(user.UserId, request.Certificate, cancellationToken);
         }
         else
         {
+            // A removal in force is refused before anything is added to the account, a new device included.
+            if (user.Status == UserStatus.Removed)
+                await _accounts.CheckReturningAsync(user.UserId, cancellationToken);
+
             if (!proof.Registered)
             {
                 await RequireAccountIdentityAsync(user, proof.Presented!, cancellationToken);

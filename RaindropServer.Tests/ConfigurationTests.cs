@@ -111,6 +111,39 @@ public class ServerConfigTests : IDisposable
         Assert.Single(report.Problems, problem => problem.Setting == setting);
 
     [Fact]
+    public void Rate_limits_left_out_are_the_defaults_and_a_section_overrides_only_what_it_names()
+    {
+        var (defaults, quiet) = Read("{}");
+        var unchanged = new RaindropServer.Security.RateLimitOptions();
+        defaults.ApplyTo(unchanged);
+        Assert.False(quiet.HasProblems);
+        Assert.Equal(new RaindropServer.Security.RateLimitOptions().Messages.PerMinute, unchanged.Messages.PerMinute);
+
+        var (config, report) = Read("""
+            { "rateLimits": { "anonymousRequestsPerMinute": 20, "messages": { "burst": 5, "perMinute": 30 }, "uploads": { "burst": 4 } } }
+            """);
+        var limits = new RaindropServer.Security.RateLimitOptions();
+        var e2ee = new RaindropServer.E2ee.E2eeOptions();
+        config.ApplyTo(limits);
+        config.ApplyTo(e2ee);
+
+        Assert.False(report.HasProblems);
+        Assert.Equal(5, limits.Messages.Burst);
+        Assert.Equal(30, limits.Messages.PerMinute);
+        Assert.Equal(4, limits.Uploads.Burst);
+        Assert.Equal(new RaindropServer.Security.RateLimitOptions().Uploads.PerMinute, limits.Uploads.PerMinute);
+        Assert.Equal(20, e2ee.AnonymousRequestsPerMinute);
+    }
+
+    [Fact]
+    public void A_rate_limit_nobody_could_ever_meet_is_an_error()
+    {
+        var (_, report) = Read("""{ "rateLimits": { "changes": { "burst": 0, "perMinute": 10 } } }""");
+
+        Assert.Equal(ConfigurationSeverity.Error, Find(report, "rateLimits.changes.burst").Severity);
+    }
+
+    [Fact]
     public void Notifications_are_off_unless_the_owner_turns_them_on()
     {
         var (config, report) = Read("{}");

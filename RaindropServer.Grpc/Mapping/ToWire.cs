@@ -309,12 +309,54 @@ internal static class ToWire
         HeartbeatInterval = Duration.FromTimeSpan(ready.HeartbeatInterval)
     };
 
+    public static Proto.Ban ToProto(this BanView view)
+    {
+        var wire = new Proto.Ban
+        {
+            UserId = Text(view.Ban.UserId),
+            Kind = view.Ban.Kind == RemovalKind.Kick ? Proto.RemovalKind.Kick : Proto.RemovalKind.Ban,
+            RemovedAt = Time(view.Ban.RemovedAtUtc)
+        };
+
+        if (view.Username is { } username)
+            wire.Username = username;
+        if (view.Ban.UntilUtc is { } until)
+            wire.Until = Time(until);
+        if (view.Ban.Reason is { } reason)
+            wire.Reason = reason;
+        if (view.Ban.RemovedBy is { } by)
+            wire.RemovedBy = Text(by);
+
+        return wire;
+    }
+
+    public static Proto.Invite ToProto(this InviteRecord invite)
+    {
+        var wire = new Proto.Invite
+        {
+            InviteId = Text(invite.InviteId),
+            CreatedAt = Time(invite.CreatedAtUtc),
+            Uses = invite.Uses
+        };
+
+        if (invite.CreatedBy is { } by)
+            wire.CreatedBy = Text(by);
+        if (invite.ExpiresAtUtc is { } expires)
+            wire.ExpiresAt = Time(expires);
+        if (invite.MaxUses is { } max)
+            wire.MaxUses = max;
+
+        return wire;
+    }
+
     public static Proto.MemberEvent ToProto(this MemberEvent member)
     {
         var wire = new Proto.MemberEvent { UserId = Text(member.UserId) };
 
         if (member.Username is { } username)
             wire.Username = username;
+        if (member.Reason is { } reason)
+            wire.Reason = reason;
 
         return wire;
     }

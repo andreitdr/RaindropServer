@@ -1,6 +1,7 @@
 using System.Data;
 using System.Data.Common;
 using Microsoft.Data.SqlClient;
+using RaindropServer.Data.Migrations;
 using RaindropServer.Data.Relational;
 
 namespace RaindropServer.Data.SqlServer;
@@ -16,6 +17,8 @@ namespace RaindropServer.Data.SqlServer;
 public sealed class SqlServerDatabaseDriver : RelationalDatabaseDriver
 {
     public override string Name => "sqlserver";
+
+    protected override SqlDialect? Dialect => SqlDialect.SqlServer;
 
     protected override DbConnection CreateConnection(string connectionString) =>
         new SqlConnection(connectionString);
@@ -37,6 +40,10 @@ public sealed class SqlServerDatabaseDriver : RelationalDatabaseDriver
     protected override string ApplyRowLimit(string orderedSql, string parameterName) =>
         $"{orderedSql} OFFSET 0 ROWS FETCH NEXT {parameterName} ROWS ONLY";
 
+    /// <summary>
+    /// The baseline schema: frozen. Change the schema with a new migration in
+    /// <see cref="SchemaMigrations.All"/> instead of editing these statements.
+    /// </summary>
     protected override IReadOnlyList<string> SchemaStatements =>
     [
         // The objects are created in the connection's default schema, so a server owner can point

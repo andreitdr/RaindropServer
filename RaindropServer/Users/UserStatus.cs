@@ -17,5 +17,12 @@ public enum UserStatus
     /// UUID remains as a tombstone so that messages — which are linked to the UUID — stay intact.
     /// The same UUID may register again from scratch.
     /// </summary>
-    Erased = 2
+    Erased = 2,
+
+    /// <summary>
+    /// A moderator removed them — kicked for a while, or banned. Like <see cref="LeftDataPreserved"/>
+    /// the account keeps its username and data, with no expiry; the removal itself lives in the ban
+    /// list, which decides when they may come back (<see cref="IAdmissionPolicy"/>).
+    /// </summary>
+    Removed = 3
 }

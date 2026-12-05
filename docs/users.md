@@ -10,8 +10,8 @@ them to protobuf (see [gRPC services](grpc-services.md)).
 ## Lifecycle
 
 The state machine to keep straight is [`UserStatus`](../RaindropServer/Users/UserStatus.cs):
-`unregistered` → `active` → (`left_preserved` or `erased`), with `left_preserved` able to return to
-`active` via rejoin.
+`unregistered` → `active` → (`left_preserved`, `erased` or `removed`), with `left_preserved` able to return to
+`active` via rejoin, and `removed` returning when the kick ends or the ban is lifted.
 
 - **First login is registration.** A client arrives with only its GUID, claims an unused username,
   sets a password, and gets a session back in the same call — there is no separate "create account"
@@ -33,6 +33,12 @@ The state machine to keep straight is [`UserStatus`](../RaindropServer/Users/Use
     may refuse the leave by throwing. The roles subsystem's `OwnerLeaveGuard` refuses an *erasing*
     leave by the only owner (`last_owner`): nobody could ever log in as that UUID again, so the server
     would be left without an owner. A preserved leave is allowed, because the owner can rejoin.
+- **A moderator can remove a member** (`Removed`, state name `removed`): kicked until a time, or banned
+  ([Members](members.md#removing-members-kick-and-ban)). The account keeps its username and data, with no
+  expiry sweep, and a removed member's sessions and event streams end. Before an account is created or
+  brought back, `UserService` asks an [`IAdmissionPolicy`](members.md#admission-who-may-join): from
+  `RegisterAsync`, `RegisterForDeviceAsync`, `RejoinAsync`, `RejoinForDeviceAsync`, `LoginAsync` for a removed
+  account, and `CheckReturningAsync`. A refusal is `banned`, `invite_required` or `invite_invalid`.
 - **A client that lost its UUID can still come back.** Login and rejoin both accept the username in
   place of the UUID, and answer with the account's real UUID for the client to adopt. This is how a
   member who removed the server from their client (which forgets the GUID) logs back in as the same
@@ -55,7 +61,7 @@ An account belongs to whoever holds a device key that the account's identity key
 2. The device signs `"raindrop/auth/v1\n" ‖ u16 length of this server's identity key ‖ that key ‖ nonce`
    with its device key (`DeviceAuthService.SignedBytes`, mirroring `Session::sign_auth_challenge` in the
    Rust core). The server's own key is in there so a challenge relayed between servers is useless.
-3. `CompleteAuth` uses the challenge up, verifies the signature, and then:
+3. `CompleteAuth` (optional `invite_code`) uses the challenge up, verifies the signature, and then:
 
 | The device is… | Needs | What happens |
 |---|---|---|
@@ -63,6 +69,7 @@ An account belongs to whoever holds a device key that the account's identity key
 | New to an active account | signature + certificate | The certificate must be signed by the account's identity key (`identity_mismatch` otherwise); the device is registered, then signs in |
 | The first for a UUID with no account (or an erased one) | signature + certificate + username | The account is created with **no password**, the certificate establishes its identity key |
 | Anything on an account that left with data preserved | as above | The account is restored |
+| Anything on a removed account | – | Refused (`banned`) while the removal is in force, **before** any device is added (`CheckReturningAsync`); once it is over, signs in as normal |
 | New, with a claim code from the server's owner | signature + certificate (any identity) + `claim_code` | The account's old identity is reset and this one takes over ([E2EE](e2ee.md#reclaiming-an-account)) |
 
 The session is **bound to the device from the start** (`UserService.OpenDeviceSessionAsync`), so there is
@@ -77,7 +84,7 @@ identity key answers `auth_unavailable`.
 A device new to an account that has an authenticator must also send `authenticator_code`
 (`authenticator_required`, `invalid_authenticator_code`, `authenticator_locked`), unless it has waited
 out a recovery started with `RequestRecovery` (`recovery_pending` until then, `recovery_cancelled` if one
-of the account's devices said no). All three calls are rate-limited per address — see
+of the account's devices said no). All three calls are rate-limited per address, as are `Register`, `Login`, `Rejoin`, `CheckUsername` and `GetUserStatus` — see
 [E2EE](e2ee.md#recovering-without-the-authenticator).
 
 Not built yet: removing the password calls. `LeaveServer` and `ResetIdentity` already accept a
@@ -102,10 +109,10 @@ invalidating every existing password.
 
 | RPC | Auth | Purpose |
 |---|---|---|
-| `ServerService.GetServerInfo` | – | Handshake: protocol version, TLS fingerprint to pin, identity key, capabilities |
-| `GetUserStatus` | – | What this UUID means here: `USER_STATE_UNREGISTERED`, `_ACTIVE`, `_LEFT_PRESERVED`, `_ERASED` |
+| `ServerService.GetServerInfo` | – | Handshake: protocol version, TLS fingerprint to pin, identity key, capabilities, `registration` (`open` or `invite`; absent = open) |
+| `GetUserStatus` | – | What this UUID means here: `USER_STATE_UNREGISTERED`, `_ACTIVE`, `_LEFT_PRESERVED`, `_ERASED`, `_REMOVED` |
 | `CheckUsername` | – | Uniqueness pre-check for the registration screen |
-| `Register` | – | First login: claim a username and password, get a session |
+| `Register` | – | First login: claim a username and password, get a session (optional `invite_code`) |
 | `Login` | – | UUID (or username) + password → session |
 | `Rejoin` | – | Restore a preserved account, by UUID or username |
 | `Logout` | ✓ | End this session |
@@ -125,7 +132,7 @@ counterparts are `UserProfile`, `PublicUserProfile`, `Session` and each RPC's re
 - `PublicUserProfile(UserId, Username?, State)` — what another member may see about a UUID (e.g. to
   render a message author); `Username` is null once the account is erased.
 - `SessionResponse(User, Token, ExpiresAtUtc)` — returned by register/login/rejoin.
-- `RegisterRequest(UserId, Username, Password)`
+- `RegisterRequest(UserId, Username, Password, InviteCode?)`
 - `LoginRequest(UserId?, Username?, Password)` — either identifier works.
 - `RejoinRequest(UserId?, Username?, Password)` — either identifier works.
 - `ChangePasswordRequest(CurrentPassword, NewPassword)`
@@ -141,7 +148,8 @@ A refusal is a gRPC status whose `ErrorInfo.reason` is the code (see
 [gRPC services](grpc-services.md#errors)). Codes a client branches on: `username_taken`,
 `already_registered`, `account_preserved`, `account_left`, `invalid_credentials`, `missing_token`,
 `invalid_session`, `no_preserved_account`, `missing_identifier`, `last_owner`, `weak_password`,
-`invalid_username`, `invalid_payload`.
+`invalid_username`, `invalid_payload`, and for removal and invites `banned`, `invite_required` and
+`invite_invalid` (see [Members](members.md#admission-who-may-join)).
 
 Login deliberately answers `invalid_credentials` for both an unknown UUID and a wrong password, so the
 API cannot be used to enumerate who is registered on the server.
@@ -166,7 +174,7 @@ its session on a timer, deliberately — a client with a stream open is still th
 ## Configuration
 
 See [Configuration](configuration.md#users) for the `users` section of `raindrop.json`
-(`dataRetentionDays`, `sessionIdleTimeoutHours`, `minimumPasswordLength`).
+(`dataRetentionDays`, `sessionIdleTimeoutHours`, `minimumPasswordLength`, `registration`, `maximumKickDays`).
 
 ## Related
 

@@ -38,10 +38,21 @@ They cover:
   stream (ready first, pushed events, resubscribe, presence, `session_ended`, the heartbeat timeout,
   plugin events, hidden streams), and streamed uploads/downloads (frames straddling chunks, resume,
   offsets)
+- rate limits (`RateLimitTests.cs`: the token bucket, the four classes, the idle sweep, the method→class
+  table, validation), plus the `GrpcTests` cases for a member who posts too fast and for per-address
+  limits on registering and password sign-in (`GrpcServer.StartAsync` takes `rateLimits` and `e2ee`)
 - notifications (`NotificationTests.cs`): read markers and the floor, mutes, the push dispatcher's rules
   and payload against a fake gateway, cleanup, and reading history around a message; plus the new
   `StoreTests` cases for the three notification stores, `FindLatestAsync`, `ReadHistoryAfterAsync` and
   microsecond message times on every database
+- kick, ban and invites (`ModerationTests.cs`, over gRPC: a kick ends the stream as `removed_from_server`
+  and the others see `member_left` with reason `kicked`; a kick lasts until its end and then rejoin works
+  (fake clock); a ban holds until lifted, and an erased account cannot re-register around it; the
+  owner / self / more-permissions guards; kick length limits; invite-only flows; withdrawn and expired
+  invites; code normalisation), `ModerationStoreTests` (the invite last-use race and ban replacement, on
+  every test database), `DeviceAuthTests` (a removed member's device sign-in and new device are refused
+  until the door opens, and a refused new account is never written) and the moderation endpoints in
+  `DashboardTests` (`GrpcServer.StartAsync` takes `users` and `time`, `RegisterAsync` an `inviteCode`)
 - the MLS envelope parser and device certificates, against real fixtures from the Rust core
   (`RaindropServer.Tests/Fixtures/*.hex`)
 - Ed25519 (RFC 8032 vectors) and the server identity key
@@ -54,9 +65,14 @@ They cover:
   option validation (TLS cannot be switched off), and `LiveKitStartupCheck` against a stub LiveKit that
   answers however the test says
 - the LiveKit room client speaking binary Twirp both ways, and reading Twirp's JSON errors
+- schema migrations (`MigrationTests.cs`, SQLite only, a private temp file per test, because the shared
+  Postgres/SQL Server test databases would record made-up versions): the runner, the ledger, rollback,
+  the newer-than-this-build refusal, and that every table a migration creates is one a reset drops
 
 Store tests run on SQLite, and also on PostgreSQL and SQL Server when `RAINDROP_TEST_POSTGRES` or
-`RAINDROP_TEST_SQLSERVER` holds a connection string (the docker-compose services will do). End-to-end
+`RAINDROP_TEST_SQLSERVER` holds a connection string (the docker-compose services will do; CI starts both as service
+containers). `TestDatabases.OpenAsync` also runs `MigrateSchemaAsync`, so the real migrations run on
+every database under test. End-to-end
 tests against a running server, with the real Rust core, are in the client:
 `RaindropClient/test/integration/`.
 
@@ -97,10 +113,11 @@ The event stream is bidirectional; `-d @` reads its frames from stdin:
 `ServerCli probe https://localhost:5001` prints a running server's handshake as `key=value` lines.
 `ServerCli check` validates `raindrop.json` and `RAINDROP_*` and runs every startup check (LiveKit,
 attachments, dashboard, push gateway) without starting anything, touching the database or the certificate;
-exit 0, or 1 on a problem.
+exit 0, or 1 on a problem. `ServerCli migrate --script` prints the schema migrations the configured
+database has not applied yet, as SQL, and exits (0, or 1 on a problem); it changes nothing.
 
 In the running CLI's console, `drivers` lists the installed database modules, `db` shows the active
-one, `fingerprint` prints the TLS fingerprint for clients to pin, `roles` lists the server's roles
+one with its schema version and pending migrations, `fingerprint` prints the TLS fingerprint for clients to pin, `roles` lists the server's roles
 and what each grants, `grant <user> <role>` and `revoke <user> <role>` change who holds one, `reclaim <user>` issues a
 one-time claim code that lets a member who lost everything take their account back with a new identity
 (after a `yes`),
@@ -109,6 +126,10 @@ one-time claim code that lets a member who lost everything take their account ba
 `dashboard-reset` forgets the dashboard's password and prints a new setup code (after a `yes`),
 `events` shows how many clients have the event stream open, `voice` lists who is in which voice call,
 `purge-plaintext` deletes every pre-encryption message and the deleted-message archive (after a `yes`),
+`kick <user> <time>` (`30m`, `2h`, `3d`, `1w`; after a `yes`), `ban <user> [reason]` (after a `yes`), `unban <user>`
+and `bans` remove a member from the server, lift that and list who is out, `invite [uses] [days]` prints a new
+invite code (once, it is never shown again), `invites` lists the ones still usable and `invite-revoke <id>`
+withdraws one,
 `reports` shows the latest reported messages, `attachments` shows how many encrypted files are stored and
 how much room they take,
 and `quit` shuts the server down gracefully. With no console attached (a container started
@@ -224,13 +245,16 @@ contract records are not protobuf types and must stay that way.
 
 - **Authentication**: `RaindropInterceptor` resolves `authorization: Bearer <token>` metadata through
   `ISessionStore.TryValidate` before any handler runs (`missing_token`, `invalid_session`) — for every
-  call shape, streams included. A method marked `[AllowAnonymous]` skips it; twelve do (`GetServerInfo`,
+  call shape, streams included. Right after, it takes one token from the account's bucket for the
+  method's policy class (`AccountRateLimiter.Acquire`, `RateLimitPolicies.For`; see **Configuration**). A method marked `[AllowAnonymous]` skips it; twelve do (`GetServerInfo`,
   the five password sign-in calls, `BeginAuth`/`CompleteAuth`/`RequestRecovery`, and `GetSealedRoot`/`StartPairing`/`TakePairingApproval`). Handlers read the caller with `context.Session()`.
 - **Errors**: services and the library throw `ApiException` (`ApiException.Conflict("username_taken",
   …)`). Its `ApiErrorKind` picks the gRPC status (BadRequest→INVALID_ARGUMENT, Unauthorized→
   UNAUTHENTICATED, Forbidden→PERMISSION_DENIED, NotFound→NOT_FOUND, Conflict→FAILED_PRECONDITION,
   TooLarge→RESOURCE_EXHAUSTED, ServiceUnavailable→UNAVAILABLE), and its code becomes the
   `google.rpc.ErrorInfo.reason` (domain `raindrop`) in the details trailer — what clients branch on.
+  An `ApiException` may also carry `Metadata` (sent as `ErrorInfo.metadata`) and `RetryAfter` (sent as a
+  `google.rpc.RetryInfo` detail next to the `ErrorInfo`); rate-limit refusals set it.
   Anything else is `INTERNAL`/`internal_error`, logged, never leaked. Every reason is listed in
   `../RaindropProto/docs/errors.md`; a new one goes there too.
 - **Ids** arrive as strings: malformed is `invalid_payload`; empty becomes `Guid.Empty`, which the
@@ -385,6 +409,13 @@ The lifecycle (`UserStatus`) is the thing to keep straight:
   password until `data_expires_at`, capped at two years by `UserOptions.MaximumDataRetention`;
   `RetentionCleanupService` sweeps expired ones on a timer and at startup. `Erased` nulls the
   username and password immediately.
+- **A moderator can remove a member** (`Removed`, state name `removed`; see **Members**). The account keeps
+  its username and data, with no expiry sweep, and the member comes back when the removal is over. Before
+  an account is created or brought back, `UserService` asks an `IAdmissionPolicy`
+  (`AdmissionRequest(UserId, Kind NewAccount|Returning, InviteCode)`) from `RegisterAsync`,
+  `RegisterForDeviceAsync`, `RejoinAsync`, `RejoinForDeviceAsync`, `LoginAsync` for a removed account and
+  `CheckReturningAsync` (which `DeviceAuthService.CompleteAsync` calls for a removed account before adding
+  anything, so a removed member cannot even register a new device). The default is `ModerationAdmission`.
 - **The UUID row always survives.** Messages are linked to the UUID, so an erased account leaves a
   tombstone row rather than a deleted one — and that UUID may register again from scratch.
 
@@ -424,9 +455,46 @@ The roster is unpaged, and `IUserStore.ListByStatusAsync` is what it reads. A li
 cannot be paged by the database anyway, since presence is not a column — a server large enough to
 need paging needs presence to live somewhere queryable first.
 
+#### Removing members, bans and invites
+
+`Members/ModerationService` is the server-level kick and ban, plus invites; `MemberGrpcService` is its wire
+surface (`RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites`, `RevokeInvite`).
+
+- **`RemoveAsync`**: a kick needs `kick_members` and an `until` within `users.maximumKickDays` (30 by default);
+  a ban needs `ban_members` and no `until`. Nobody removes themselves, anyone holding the owner role, or
+  anyone whose role permissions are not a subset of the caller's — VoiceService's admin-mute rule and
+  RoleService's "nobody hands out what they do not hold", generalised (`cannot_remove_member`). It writes
+  the ban row (one per account; removing again replaces it) and, **only if the target was Active**, sets
+  `UserStatus.Removed`, closes their event streams with `EventCloseReason.Removed`
+  (`removed_from_server`), ends their sessions, tells session listeners and publishes `member.left` with
+  reason `kicked` or `banned`. `RolePermissionResolver` grants a non-active member nothing, the roster
+  leaves them out, and `member.left` makes `GroupMembershipReconciler` have members commit them out of every
+  channel's MLS group, so no per-channel `BanFromGroup` is needed. Devices are kept, so an unban needs no
+  re-pairing. A member who already left (preserved or erased) can still be banned: their state is unchanged,
+  the ban row alone keeps them out, and preserved data still expires on time.
+- **`UnbanAsync`** needs the permission for that kind; `ListBansAsync` needs `kick_members` or `ban_members`
+  and lists only removals in force; `CreateInviteAsync`, `ListInvitesAsync` and `RevokeInviteAsync` need
+  `create_invites`. The `*FromConsoleAsync` twins (console and dashboard) skip permission checks but keep
+  the other rules.
+- **Admission** (`ModerationAdmission`, the default `IAdmissionPolicy`): a ban or kick in force for the UUID
+  is `banned`, checked by UUID whatever the account's state, so an erased account cannot re-register around
+  a ban; an expired kick is deleted lazily and the member comes back normally. On `users.registration`
+  `invite`, a `NewAccount` needs a valid invite (`invite_required` / `invite_invalid`); an invite presented
+  on an open server is still spent, so who joined with which stays whole. Members who left on their own, and
+  removed members whose removal is over, return without a code. Known limit: someone banned can make a
+  new identity; on an invite-only server that needs a new invite, which is the real defence.
+- **Invite codes** (`InviteCodes`): 16 characters of Crockford base32 in groups of four (`7K3M-QX2R-9TBD-W4HN`,
+  80 bits), stored only as the SHA-256 hex of the normalised code (case, spaces and dashes ignored; `O` read
+  as `0`, `I`/`L` as `1`). The code is returned once, by creation. Using one is a single
+  `UPDATE … uses = uses + 1 WHERE usable`, so two people racing for the last use cannot both win;
+  `raindrop_invite_uses` records who joined with which.
+- Stores: `IServerBanStore` and `IInviteStore` (`RelationalServerBanStore`, `RelationalInviteStore`), created by
+  `IDatabaseDriver` factories whose defaults refuse; tables are created by migrations 1 and 2 (see **Database
+  modules**). `AddRaindropDatabase` registers the stores, `AddRaindropMembers` the service and the policy.
+
 One naming trap worth knowing: a member's `presence` is not their `state`. `state` (`active`,
-`left_preserved`, `erased`) is the membership lifecycle from `Users/`; `presence` is whether they are
-around — listening on a visible event stream. Members who have left do not appear in the roster at all.
+`left_preserved`, `erased`, `removed`) is the membership lifecycle from `Users/`; `presence` is whether they are
+around — listening on a visible event stream. Members who have left, or were removed, do not appear in the roster at all.
 
 ### Roles and permissions
 
@@ -441,8 +509,11 @@ are hard-coded per build: each server advertises the ones it knows through `List
 title and a category for an editor), so a client sees each server's own set. Users get roles only,
 never permissions directly. The permissions are `ViewChannel`, `SendMessages`,
 `AttachFiles` (add files to messages, checked in the channel beside `SendMessages`), `ManageMessages`, `CreateChannels`, `RenameChannels`, `DeleteChannels`, `ManageRoles`,
-`Administrator`, and for voice `Connect`, `Speak`, `Video`, `ScreenShare` and `MuteMembers` (the last checked server-wide,
-never per channel — a mute for everyone follows its target into every call).
+`Administrator`, for voice `Connect`, `Speak`, `Video`, `ScreenShare` and `MuteMembers` (the last checked server-wide,
+never per channel — a mute for everyone follows its target into every call), and for removing people
+`KickMembers` (`kick_members`) and `BanMembers` (`ban_members`), both Moderation, and `CreateInvites`
+(`create_invites`, Administration). The three are not default member permissions, and `RoleOptions` lists
+them with the other "dangerous" defaults it warns about.
 
 Two conventions hold everywhere:
 
@@ -751,7 +822,9 @@ must accept an upload), `IAttachmentListener` (enumerable, told when a file is u
 removed) and `Channels/Text/IMessageAttachments` (how text channels hand files to whatever stores them).
 `EventHub` is the default publisher and registry; it sends `ready` first, closes a stream whose session
 ends (`session_ended`), renews an open stream's session, bounds each connection's queue (`too_slow` when
-full), and closes everything on shutdown (`server_stopping`). A stream with no heartbeat for
+full), and closes everything on shutdown (`server_stopping`). `IEventConnectionRegistry.CloseUser(userId, reason)`
+(default no-op, `EventHub` implements it) ends one member's streams, which is how a kick ends with
+`removed_from_server`. A stream with no heartbeat for
 `HeartbeatTimeout` ends as `connection_lost`. Publishing never fails or blocks the call that caused it.
 
 Services publish **after** the write, from the library, so the console's `grant`/`revoke` reach
@@ -761,8 +834,9 @@ clients exactly like a call's.
 
 `IDatabaseDriver` is the whole contract: a name, a store per kind of data (`IUserStore`,
 `IChannelStore`, `IRoleStore`, `ITextMessageStore`, `IDeletedMessageStore`, `IVoiceMuteStore`,
-`IAttachmentStore`, `IReadMarkerStore`, `INotificationMuteStore`, `IPushTargetStore`, and `IDeviceStore`/`IKeyBackupStore`, whose factories have refusing default implementations so older
-drivers still load), idempotent schema DDL (`EnsureSchemaAsync`), and its dev-only counterpart
+`IAttachmentStore`, `IReadMarkerStore`, `INotificationMuteStore`, `IPushTargetStore`, and `IDeviceStore`/`IKeyBackupStore`/`IServerBanStore`/`IInviteStore`, whose factories have refusing default implementations so older
+drivers still load), idempotent baseline schema DDL (`EnsureSchemaAsync`), schema migrations (`GetSchemaStatusAsync`,
+`MigrateSchemaAsync`; default bodies that do nothing, so a non-relational driver still loads), and its dev-only counterpart
 `ResetSchemaAsync` (drops every table, refuses by default so an older driver still loads) — see
 **Configuration** below for `database.wipeOnStartup`. Drivers
 are discovered by `DatabaseDriverRegistry` from loaded assemblies, from `RaindropServer.Data.*.dll`
@@ -803,11 +877,14 @@ authenticator code), and the delivery service's
 `raindrop_encrypted_messages` and `raindrop_message_reports`, and `raindrop_attachments` (records of
 encrypted files; the bytes live in `IAttachmentStorage`), and for notifications `raindrop_read_markers`,
 `raindrop_notification_mutes` and `raindrop_push_targets` — everything after the first five added as new
-tables, so existing databases gain them without an `ALTER`.
+tables, so existing databases gain them without an `ALTER`. The first real migrations add `raindrop_server_bans` (0001),
+`raindrop_invites` and `raindrop_invite_uses` (0002).
 
-`EnsureSchemaAsync` **only creates what is missing** — there is no migration mechanism, so adding a
-column to a table that already exists in the wild needs a guarded `ALTER TABLE` per dialect, which
-SQLite makes awkward. That is why permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
+lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
+is a numbered `SchemaMigration` in `RaindropServer/Data/Migrations/` (listed in `SchemaMigrations.All`,
+numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migrations`. `All` holds
+`0001_server_bans` and `0002_invites` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded
@@ -853,8 +930,10 @@ consistent. So deleting a role deletes its assignments explicitly.
   replace it), `NotificationCleanup` and `ReadFloorOnRegistration`.
 - `AddRaindropDatabase(options)` enables exactly one driver by name and registers its stores.
   Nothing is persisted until it is called.
-- `InitializeRaindropDatabaseAsync()` creates missing tables **and seeds the two built-in roles**;
-  call it before `ServerHost.Start` so both are in place before the first call.
+- `InitializeRaindropDatabaseAsync()` creates missing tables, applies pending schema migrations
+  **and seeds the two built-in roles**; call it before `ServerHost.Start` so all are in place before
+  the first call. With `database.autoCreateSchema` off it only reads the schema status and refuses to
+  start if the database is newer than the build or has pending migrations.
 - `ServerHost.Start(services, options)` validates the options, builds the `WebApplication`
   (`ServerHost.Build`: Kestrel, every registered descriptor, every `IRouteContributor` mapped) and
   starts it on a background `Task.Run` so the calling thread stays free for the console loop. It is
@@ -885,7 +964,7 @@ the caller may not see is `channel_not_found`, never forbidden. Uploads need `se
 
 `ServerCli/raindrop.json` is copied next to the executable and read at startup; its sections are
 `urls`, `tls`, `database`, `users`, `channels` (message length and history page sizes), `roles`,
-`voice`, `attachments`, `notifications` and `dashboard`; environment variables override it, which is how the container is configured: `RAINDROP_URLS`,
+`voice`, `attachments`, `notifications`, `dashboard` and `rateLimits`; environment variables override it, which is how the container is configured: `RAINDROP_URLS`,
 `RAINDROP_DB_PROVIDER`, `RAINDROP_DB_CONNECTION_STRING`, `RAINDROP_DEV_WIPE_DATABASE`,
 `RAINDROP_TLS_ENABLED` (only `true` is accepted),
 `RAINDROP_TLS_CERTIFICATE_PATH`, `RAINDROP_TLS_CERTIFICATE_PASSWORD`, `RAINDROP_TLS_IDENTITY_KEY_PATH`,
@@ -893,7 +972,21 @@ the caller may not see is `channel_not_found`, never forbidden. Uploads need `se
 `RAINDROP_LIVEKIT_API_SECRET`, `RAINDROP_LIVEKIT_ALLOW_WEAK_SECRET`, `RAINDROP_ATTACHMENTS_ENABLED`,
 `RAINDROP_ATTACHMENTS_PATH`, `RAINDROP_ATTACHMENTS_MAX_MB`, `RAINDROP_NOTIFICATIONS_ENABLED`, `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL`, `RAINDROP_DASHBOARD_ENABLED`,
 `RAINDROP_DASHBOARD_URL`, `RAINDROP_DASHBOARD_ALLOWED_NETWORKS` (comma-separated CIDRs),
-`RAINDROP_DASHBOARD_CREDENTIALS_PATH`.
+`RAINDROP_DASHBOARD_CREDENTIALS_PATH`, `RAINDROP_RATE_LIMITS_ENABLED`, `RAINDROP_REGISTRATION`.
+
+`users.registration` is `open` (the default) or `invite` (a new account needs an invite code; anything else is a
+configuration error, `RAINDROP_REGISTRATION`), and `GetServerInfo` sends it. `users.maximumKickDays` (30;
+`UserOptions.MaximumKickDuration`, 1 hour to 365 days) caps how long a kick may last. See
+`docs/configuration.md` and **Members**.
+
+`rateLimits` (`RateLimitsConfig`, [`docs/configuration.md`](docs/configuration.md#ratelimits)) bounds
+signed-in calls per **account**, not per device: `AccountRateLimiter` keeps an in-memory token bucket per
+(account, class) that refills lazily and is swept when idle and full, so signing in again does not refill
+it. The classes (`RateLimitPolicies`) are `messages`, `uploads`, `changes` and `default`, each a `burst`
+and `perMinute`; a refusal is `rate_limited` (`RESOURCE_EXHAUSTED`) with a `RetryInfo`. The anonymous
+per-address limit (`RequestThrottle`, `anonymousRequestsPerMinute`) covers `BeginAuth`, `CompleteAuth`,
+`RequestRecovery`, `GetSealedRoot`, `StartPairing`, `Register`, `Login`, `Rejoin`, `CheckUsername` and
+`GetUserStatus`; `GetServerInfo` and `TakePairingApproval` are not counted.
 
 The `attachments` section is `enabled`, `storagePath` (relative to the executable; back it up with the
 database), `maximumFileSizeMegabytes` and `maximumFileSizeMegabytesByExtension` (a map, e.g.

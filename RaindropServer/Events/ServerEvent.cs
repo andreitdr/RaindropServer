@@ -83,7 +83,21 @@ public record ChannelDeletedEvent(Guid ChannelId);
 
 /// <param name="UserId">The member it is about.</param>
 /// <param name="Username">Their username now — null once they have left and it has been erased.</param>
-public record MemberEvent(Guid UserId, string? Username);
+/// <param name="Reason">On <see cref="ServerEventTypes.MemberLeft"/>, why (<see cref="MemberLeftReasons"/>).</param>
+public record MemberEvent(Guid UserId, string? Username, string? Reason = null);
+
+/// <summary>Why a member left, on <see cref="ServerEventTypes.MemberLeft"/>. An open set on the wire.</summary>
+public static class MemberLeftReasons
+{
+    /// <summary>Their own choice.</summary>
+    public const string Left = "left";
+
+    /// <summary>Removed until a time a moderator chose.</summary>
+    public const string Kicked = "kicked";
+
+    /// <summary>Removed until a moderator lifts it.</summary>
+    public const string Banned = "banned";
+}
 
 /// <param name="UserId">The member it is about.</param>
 /// <param name="Presence">A <c>PresenceStatusNames</c> value: <c>online</c> or <c>offline</c>.</param>
