@@ -682,7 +682,7 @@ public class DeviceAuthTests
         Assert.Equal("invalid_claim", await RefusalAsync(() =>
             setup.SignInAsync(new TestIdentity(bob.UserId).NewDevice(), claim: claim.Code)));
         Assert.Equal("invalid_claim", await RefusalAsync(() =>
-            setup.SignInAsync(new TestIdentity(alice.UserId).NewDevice(), claim: claim.Code[..^1] + "0")));
+            setup.SignInAsync(new TestIdentity(alice.UserId).NewDevice(), claim: claim.Code[..^1] + (claim.Code[^1] == '0' ? '1' : '0'))));
         Assert.Equal("invalid_claim", await RefusalAsync(() =>
             setup.SignInAsync(new TestIdentity(alice.UserId).NewDevice(), claim: "nonsense")));
 
