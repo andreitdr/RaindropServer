@@ -6,8 +6,12 @@ building, testing and publishing the server; putting a build *on* a host is
 
 ## `ci.yml` — build and test
 
-Runs on every push to `main`, and is also called as the first stage of `release.yml`
+Runs on every push to `main` and `internal`, and is also called as the first stage of `release.yml`
 (`workflow_call`). A newer push cancels a run still in progress.
+
+Both workflows check out the sibling RaindropProto beside the server (a private one needs the
+`PROTO_REPO_TOKEN` secret): its `main` for `main` and release tags, its `internal` otherwise,
+including beta tags. It is the branch's current commit, not a matching tag.
 
 | Job | Runner | Does |
 |---|---|---|
@@ -27,7 +31,8 @@ run them locally. Locally they need no database server (the suite uses SQLite un
 
 ## `release.yml` — package and publish
 
-Triggered by a pushed version tag matching `v[0-9]+.[0-9]+.[0-9]+`.
+Triggered by a pushed version tag matching `v[0-9]+.[0-9]+.[0-9]+` (a release, tagged on `main`) or
+`v[0-9]+.[0-9]+.[0-9]+-beta.[0-9]+` (a [beta](#betas), tagged on `internal`).
 
 1. **`ci`** — reruns `ci.yml` against the tagged commit, so nothing is published that did not build
    without a warning and pass its tests.
@@ -45,7 +50,7 @@ Each project is tagged in its own repository, and the workflow comments point at
 the folder that holds all three checkouts. That script is not part of this repository. Every release
 it makes carries a changelog: drafted from the commit subjects since the previous tag (editable before
 tagging) or taken from `--notes-dir DIR/<Repo>.md`. Tagging by hand
-(`git tag vYY.M.P && git push origin vYY.M.P`) triggers the same workflow; use an annotated tag
+(`git tag vYY.M.P && git push origin vYY.M.P`, or a `-beta.N` tag) triggers the same workflow; use an annotated tag
 (`git tag -a vYY.M.P --cleanup=verbatim -F notes`) to keep the changelog.
 
 Versions are dates, **YY.M.P**, tagged `vYY.M.P`: the year's last two digits, the month (January is
@@ -54,13 +59,32 @@ Versions are dates, **YY.M.P**, tagged `vYY.M.P`: the year's last two digits, th
 out from the date and gives every repository the same one. The releases and tags from before this
 scheme (`v1.0.0` to `v2.2.1`, and `v0.2.2.2`) were deleted.
 
+## Betas
+
+`internal` is the base branch: changes go there, and `main` only receives `internal` when releasing.
+`release.sh` picks the kind of release from the branch the checkouts are on:
+
+| On | Tag | GitHub release |
+|---|---|---|
+| `internal` | `vYY.M.P-beta.N` | Pre-release "YY.M.P Beta N", for testers only |
+| `main` (after merging `internal`) | `vYY.M.P` | The release |
+
+A beta is of the next version. `N` counts from 1 and starts again after each release, or when the
+month changes; beta tags do not use up a patch number. The workflow publishes it as a pre-release
+that is never marked as the latest release, with a warning above the notes that it is for testers
+only and not ready for production. A beta's drafted changelog starts from the previous release or
+beta, a release's from the previous release.
+
+All the repositories, including RaindropProto (which is not tagged), must be on the same branch,
+clean and in sync with origin, so a beta cannot be tagged until `internal` is pushed.
+
 ## What CI does not do
 
 - No deployment. `release.yml` publishes artefacts; [`deploy.sh`](deployment.md) is run by hand.
 - No Docker image is pushed to a registry. The [image](local-development-and-docker.md#building-the-docker-image)
   is built on the target host during a deploy.
 - No linting or analysers beyond what `dotnet build` reports as warnings (which fail the build).
-- No PR trigger: the workflow is `push` to `main` only.
+- No PR trigger: the workflow is `push` to `main` and `internal` only.
 
 ## Related
 

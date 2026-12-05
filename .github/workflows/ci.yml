@@ -1,6 +1,6 @@
 name: CI/CD
 
-# On every push to main: build, then test. Releases are not made here; tag them
+# On every push to main and internal: build, then test. Releases are not made here; tag them
 # with release.sh in the Raindrop root folder, which triggers release.yml.
 
 # REQUIRED SETUP: the server compiles the wire protocol from the sibling RaindropProto repo
@@ -10,7 +10,7 @@ name: CI/CD
 
 on:
   push:
-    branches: [main]
+    branches: [main, internal]
   workflow_call: # also run as the first stage of release.yml
 
 # A newer push supersedes a run that is still going.
@@ -42,6 +42,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.PROTO_REPO }}
+          ref: ${{ ((github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/') && !contains(github.ref, '-beta.'))) && 'main' || 'internal') }}
           token: ${{ secrets.PROTO_REPO_TOKEN || github.token }}
           path: RaindropProto
 
@@ -101,6 +102,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: ${{ env.PROTO_REPO }}
+          ref: ${{ ((github.ref == 'refs/heads/main' || (startsWith(github.ref, 'refs/tags/') && !contains(github.ref, '-beta.'))) && 'main' || 'internal') }}
           token: ${{ secrets.PROTO_REPO_TOKEN || github.token }}
           path: RaindropProto
 

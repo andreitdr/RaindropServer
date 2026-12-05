@@ -48,7 +48,7 @@ same formats is [E2EE](e2ee.md).
 | [Owner dashboard](dashboard.md) | The owner's web page on its own port: server status and resource use, the machine or Docker container, connected clients and accounts, recovering a member's account; who can reach it and how it signs in |
 | [Local development & Docker](local-development-and-docker.md) | Running the whole stack (server, database, LiveKit) with Docker Compose, developing against Postgres/SQL Server locally, the Docker image |
 | [Deploying to a server](deployment.md) | `deploy.sh`: putting the server on a Docker host over SSH — what a deploy does and refuses, the layout on the server, first deploy, rolling back, backups |
-| [CI & releases](ci-and-releases.md) | The GitHub Actions workflows: build/test on `main`, self-contained packages on a version tag |
+| [CI & releases](ci-and-releases.md) | The GitHub Actions workflows: build/test on `main` and `internal`, self-contained packages on a release or beta tag |
 | [Roadmap](roadmap.md) | Everything implemented today, everything that is not, and what is deliberately not planned |
 
 ## Quick facts
