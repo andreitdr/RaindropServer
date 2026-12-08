@@ -117,7 +117,8 @@ read), `raindrop_message_reports` (reported encrypted messages, with the text th
 `raindrop_attachments` ([attachments](attachments.md)), and for [notifications](notifications.md)
 `raindrop_read_markers`, `raindrop_notification_mutes` and `raindrop_push_targets`, and, created by the first real
 [migrations](#schema-migrations) rather than the baseline, `raindrop_server_bans` and `raindrop_invites` and
-`raindrop_invite_uses` ([kick, ban and invites](members.md#removing-members-kick-and-ban)).
+`raindrop_invite_uses` ([kick, ban and invites](members.md#removing-members-kick-and-ban)) and
+`raindrop_message_updates` ([edits and reactions](messages.md#edits-reactions-and-replies)).
 
 `CreateDeviceStore`, `CreateKeyBackupStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
@@ -222,7 +223,7 @@ now on is a numbered migration in
 SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (default `true`; return
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
-enforces it). `All` holds `0001_server_bans` and `0002_invites` so far. A migration that creates a table must also have that table in
+enforces it). `All` holds `0001_server_bans`, `0002_invites` and `0003_message_updates` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -234,10 +235,13 @@ fails otherwise.
 - `0002_invites` creates `raindrop_invites(invite_id PK, code_hash unique, created_by, created_at, expires_at,
   max_uses, uses, revoked_at)` (`code_hash` is the SHA-256 hex of the normalised code; the code itself is never
   stored) and `raindrop_invite_uses(invite_id, user_id PK, used_at)`, who joined with which invite.
+- `0003_message_updates` creates `raindrop_message_updates(update_id PK, message_id, channel_id, author_id,
+  device_id, epoch, ciphertext, sent_at)`, with indexes on `(message_id, sent_at)` and
+  `(channel_id, sent_at, update_id)`: one row per edit or reaction, which the server cannot tell apart.
 
-`IDatabaseDriver` gained `CreateServerBanStore` and `CreateInviteStore` (`IServerBanStore`, `IInviteStore`), with
+`IDatabaseDriver` gained `CreateServerBanStore`, `CreateInviteStore` and `CreateMessageUpdateStore` (`IServerBanStore`, `IInviteStore`, `IMessageUpdateStore`), with
 the same refusing defaults as `CreateDeviceStore`, so an older third-party driver loads and fails only when
-moderation is used. `RelationalDatabaseDriver` implements them (`RelationalServerBanStore`,
+moderation or message updates are used. `RelationalDatabaseDriver` implements them (`RelationalServerBanStore`,
 `RelationalInviteStore`) and `AddRaindropDatabase` registers them; a driver deriving from it needs nothing more,
 as the statements come from the migrations. Spending an invite is one conditional
 `UPDATE … SET uses = uses + 1 WHERE <usable>`, and replacing a ban is one statement per account.

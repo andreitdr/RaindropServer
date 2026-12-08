@@ -298,10 +298,14 @@ public static class ServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IChannelModule, TextChannelModule>());
         services.TryAddSingleton<TextChannelService>();
         services.TryAddSingleton<MessageReportService>();
+        services.TryAddSingleton<MessageUpdateService>();
 
         // Deleted messages are copied into the database before their text is destroyed. A plugin adds
         // its own IMessageDeletionListener beside this one; it does not replace it.
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IMessageDeletionListener, ArchivingMessageDeletionListener>());
+
+        // A message's updates go when it does.
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IMessageDeletionListener, MessageUpdateDeletionListener>());
 
         // Files in messages: refused unless AddRaindropAttachments, or a plugin, registered a store first.
         services.TryAddSingleton<IMessageAttachments, NoMessageAttachments>();
@@ -476,6 +480,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(driver.CreateKeyPackageStore(options));
         services.AddSingleton(driver.CreateWelcomeStore(options));
         services.AddSingleton(driver.CreateMessageReportStore(options));
+        services.AddSingleton(driver.CreateMessageUpdateStore(options));
         services.AddSingleton(driver.CreateAttachmentStore(options));
         services.AddSingleton(driver.CreateReadMarkerStore(options));
         services.AddSingleton(driver.CreateNotificationMuteStore(options));

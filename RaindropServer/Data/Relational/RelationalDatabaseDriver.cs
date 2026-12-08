@@ -134,6 +134,10 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
         new RelationalMessageReportStore(this, options.ConnectionString);
 
     /// <inheritdoc />
+    public IMessageUpdateStore CreateMessageUpdateStore(DatabaseOptions options) =>
+        new RelationalMessageUpdateStore(this, options.ConnectionString);
+
+    /// <inheritdoc />
     public IAttachmentStore CreateAttachmentStore(DatabaseOptions options) =>
         new RelationalAttachmentStore(this, options.ConnectionString);
 
@@ -212,7 +216,8 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
         // Created by migrations.
         RelationalServerBanStore.Table,
         RelationalInviteStore.Table,
-        RelationalInviteStore.UsesTable
+        RelationalInviteStore.UsesTable,
+        RelationalMessageUpdateStore.Table
     ];
 
     /// <inheritdoc />

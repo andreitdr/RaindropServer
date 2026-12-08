@@ -1,3 +1,4 @@
+using System.Text;
 using RaindropServer.E2ee;
 using RaindropServer.Events;
 using RaindropServer.Roles;
@@ -19,11 +20,12 @@ public sealed class TextChannelService
 {
     private readonly ChannelService _channels;
     private readonly ITextMessageStore _messages;
-    private readonly IMlsGroupStore _groups;
+    private readonly EncryptedMessageGate _gate;
     private readonly ChannelOptions _options;
     private readonly IEventPublisher _events;
     private readonly IReadOnlyList<IMessageDeletionListener> _deletionListeners;
     private readonly IMessageAttachments _attachments;
+    private readonly IMessageUpdateStore? _updates;
     private readonly TimeProvider _time;
 
     public TextChannelService(
@@ -34,31 +36,21 @@ public sealed class TextChannelService
         IEventPublisher events,
         IEnumerable<IMessageDeletionListener> deletionListeners,
         IMessageAttachments? attachments = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IMessageUpdateStore? updates = null)
     {
         _channels = channels;
         _messages = messages;
-        _groups = groups;
+        _gate = new EncryptedMessageGate(groups, options);
         _options = options;
         _events = events;
         _deletionListeners = deletionListeners.ToList();
         _attachments = attachments ?? new NoMessageAttachments();
         _time = time ?? TimeProvider.System;
+        _updates = updates;
     }
 
-    /// <summary>
-    /// Now, to the microsecond: the finest a timestamp survives in every supported database (PostgreSQL
-    /// keeps no more), so a message's time reads back from the store exactly as it went out in its
-    /// event — which read markers and cursors, compared against both, depend on.
-    /// </summary>
-    private DateTime UtcNow
-    {
-        get
-        {
-            var now = _time.GetUtcNow().UtcDateTime;
-            return new DateTime(now.Ticks - now.Ticks % (TimeSpan.TicksPerMillisecond / 1000), DateTimeKind.Utc);
-        }
-    }
+    private DateTime UtcNow => MessageClock.Now(_time);
 
     /// <summary>Posts a message to a text channel on behalf of the caller.</summary>
     public async Task<ChannelMessage> SendAsync(
@@ -91,11 +83,6 @@ public sealed class TextChannelService
     }
 
     /// <summary>
-    /// Reads one page of the channel, newest page first. The page itself comes back in chronological
-    /// order; following <see cref="MessageHistoryResponse.NextCursor"/> walks further into the past
-    /// until it comes back null.
-    /// </summary>
-    /// <summary>
     /// Posts an end-to-end encrypted message. The server checks what it can see without reading it:
     /// that it is an MLS application message for this channel's group, sent in the group's current
     /// epoch or one of the last few, from a session bound to one of the author's devices. It stores
@@ -105,33 +92,7 @@ public sealed class TextChannelService
         UserSession session, SendEncryptedMessageRequest request, CancellationToken cancellationToken)
     {
         var access = await _channels.ResolveAsync(session.UserId, request.ChannelId, ChannelType.Text, cancellationToken);
-        access.Permissions.Require(Permission.SendMessages, "post in this channel");
-
-        if (session.DeviceId is not { } deviceId)
-            throw ApiException.Forbidden("device_required",
-                "Encrypted messages are sent from a session bound to one of your devices.");
-
-        if (request.Message is not { Length: > 0 } || request.Message.Length > _options.MaximumEncryptedMessageBytes)
-            throw ApiException.BadRequest("message_too_long",
-                $"An encrypted message may be at most {_options.MaximumEncryptedMessageBytes} bytes.");
-
-        var envelope = MlsFraming.Parse(request.Message);
-        if (envelope.WireFormat != MlsWireFormat.PrivateMessage || envelope.ContentType != MlsContentType.Application)
-            throw ApiException.BadRequest("invalid_mls_message", "That is not an encrypted MLS application message.");
-        var group = await _groups.FindAsync(access.Channel.ChannelId, cancellationToken);
-        var generation = group?.Generation ?? await _groups.GenerationAsync(access.Channel.ChannelId, cancellationToken);
-        if (envelope.GroupId is null
-            || !envelope.GroupId.AsSpan().SequenceEqual(MlsFraming.GroupIdFor(access.Channel.ChannelId, generation)))
-            throw ApiException.BadRequest("wrong_group",
-                "That message is for a different channel's group, or another generation of this one's.");
-        if (group is null)
-            throw ApiException.NotFound("group_not_found", "This channel has no encryption group yet.");
-        if (await _groups.IsBannedAsync(access.Channel.ChannelId, session.UserId, deviceId, cancellationToken))
-            throw ApiException.Forbidden("not_allowed_in_group", "This device is kept out of this channel's group.");
-        var epoch = (long)envelope.Epoch;
-        if (epoch > group.Epoch || epoch < group.Epoch - _options.MaximumPastEpochs)
-            throw ApiException.Conflict("stale_epoch",
-                $"The channel's group is at epoch {group.Epoch}; catch up and encrypt again.");
+        var (deviceId, epoch) = await _gate.CheckAsync(session, access, request.Message, cancellationToken);
 
         var message = new TextMessageRecord
         {
@@ -169,6 +130,11 @@ public sealed class TextChannelService
         return sent;
     }
 
+    /// <summary>
+    /// Reads one page of the channel, newest page first. The page itself comes back in chronological
+    /// order; following <see cref="MessageHistoryResponse.NextCursor"/> walks further into the past
+    /// until it comes back null. A page too big to send is cut short, and the cursor leads on from there.
+    /// </summary>
     public async Task<MessageHistoryResponse> ReadHistoryAsync(
         UserSession session, MessageHistoryRequest request, CancellationToken cancellationToken)
     {
@@ -178,14 +144,15 @@ public sealed class TextChannelService
             return await ReadAroundAsync(access, request, cancellationToken);
 
         var before = MessageCursor.Decode(request.Before);
-        var limit = PageSize(request.Limit);
+        var limit = _options.PageSize(request.Limit);
 
         // One more than asked for: the extra row is how we know there is a page beyond this one
         // without the client having to make a request that comes back empty.
         var page = await _messages.ReadHistoryAsync(access.Channel.ChannelId, before, limit + 1, cancellationToken);
 
-        var hasMore = page.Count > limit;
-        var messages = hasMore ? page.Take(limit).ToList() : page.ToList();
+        var updates = await UpdatesAsync(page, cancellationToken);
+        var messages = page.Take(Fit(page.Take(limit), updates, MessagePage.MaximumBytes)).ToList();
+        var hasMore = page.Count > messages.Count;
 
         // The store reads newest first so that paging can start from the end; a client renders the
         // conversation the other way round.
@@ -194,7 +161,7 @@ public sealed class TextChannelService
 
         return new MessageHistoryResponse(
             access.Channel.ChannelId,
-            await WithAttachmentsAsync(messages, cancellationToken),
+            await DescribeAsync(messages, updates, cancellationToken),
             hasMore && oldest is not null ? MessageCursor.Of(oldest).Encode() : null);
     }
 
@@ -206,59 +173,90 @@ public sealed class TextChannelService
         ChannelAccess access, MessageHistoryRequest request, CancellationToken cancellationToken)
     {
         var channelId = access.Channel.ChannelId;
-        var limit = PageSize(request.Limit);
+        var limit = _options.PageSize(request.Limit);
 
         if (request.Before is not null || (request.AroundMessageId is not null && request.After is not null))
             throw ApiException.BadRequest("invalid_payload",
                 "Ask for one page at a time: around a message, before a cursor, or after one.");
 
-        List<TextMessageRecord> older;
-        List<TextMessageRecord> newer;
-        bool moreOlder;
-        bool moreNewer;
+        IReadOnlyList<TextMessageRecord> olderPage;
+        IReadOnlyList<TextMessageRecord> newerPage;
+        TextMessageRecord? target = null;
+        int olderLimit;
+        int newerLimit;
 
         if (request.AroundMessageId is { } aroundId)
         {
-            var target = aroundId == Guid.Empty ? null : await _messages.FindByIdAsync(aroundId, cancellationToken);
+            target = aroundId == Guid.Empty ? null : await _messages.FindByIdAsync(aroundId, cancellationToken);
 
             if (target is null || target.ChannelId != channelId)
                 throw ApiException.NotFound("message_not_found", "There is no such message in this channel.");
 
-            var olderCount = (limit - 1) / 2;
-            var newerCount = limit - 1 - olderCount;
+            olderLimit = (limit - 1) / 2;
+            newerLimit = limit - 1 - olderLimit;
             var cursor = MessageCursor.Of(target);
 
-            var olderPage = await _messages.ReadHistoryAsync(channelId, cursor, olderCount + 1, cancellationToken);
-            var newerPage = await _messages.ReadHistoryAfterAsync(channelId, cursor, newerCount + 1, cancellationToken);
-
-            moreOlder = olderPage.Count > olderCount;
-            moreNewer = newerPage.Count > newerCount;
-            older = olderPage.Take(olderCount).Reverse().Append(target).ToList();
-            newer = newerPage.Take(newerCount).ToList();
+            olderPage = await _messages.ReadHistoryAsync(channelId, cursor, olderLimit + 1, cancellationToken);
+            newerPage = await _messages.ReadHistoryAfterAsync(channelId, cursor, newerLimit + 1, cancellationToken);
         }
         else
         {
             var after = MessageCursor.Decode(request.After)!.Value;
-            var page = await _messages.ReadHistoryAfterAsync(channelId, after, limit + 1, cancellationToken);
 
-            // The message the cursor points at is there, so there is always a page before this one.
-            moreOlder = true;
-            moreNewer = page.Count > limit;
-            older = [];
-            newer = page.Take(limit).ToList();
+            olderLimit = 0;
+            newerLimit = limit;
+            olderPage = [];
+            newerPage = await _messages.ReadHistoryAfterAsync(channelId, after, newerLimit + 1, cancellationToken);
         }
 
-        var messages = older.Concat(newer).ToList();
+        // Both pages run away from where the reading started, so one too big to send loses its far end,
+        // and each side has half the room.
+        IEnumerable<TextMessageRecord> middle = target is null ? [] : [target];
+        var updates = await UpdatesAsync([.. olderPage, .. middle, .. newerPage], cancellationToken);
+        var older = olderPage.Take(Fit(olderPage.Take(olderLimit), updates, MessagePage.MaximumBytes / 2)).ToList();
+        var newer = newerPage.Take(Fit(newerPage.Take(newerLimit), updates, MessagePage.MaximumBytes / 2)).ToList();
+
+        // After a cursor, the message it points at is there, so there is always a page before this one.
+        var moreOlder = target is null || olderPage.Count > older.Count;
+        var moreNewer = newerPage.Count > newer.Count;
+
+        older.Reverse();
+        List<TextMessageRecord> messages = [.. older, .. middle, .. newer];
 
         return new MessageHistoryResponse(
             channelId,
-            await WithAttachmentsAsync(messages, cancellationToken),
+            await DescribeAsync(messages, updates, cancellationToken),
             moreOlder && messages.Count > 0 ? MessageCursor.Of(messages[0]).Encode() : null,
             moreNewer && messages.Count > 0 ? MessageCursor.Of(messages[^1]).Encode() : null);
     }
 
-    private async Task<List<ChannelMessage>> WithAttachmentsAsync(
-        IReadOnlyList<TextMessageRecord> messages, CancellationToken cancellationToken)
+    /// <summary>The updates to each of <paramref name="messages"/> that has any, oldest first.</summary>
+    private async Task<ILookup<Guid, MessageUpdateRecord>> UpdatesAsync(
+        IReadOnlyCollection<TextMessageRecord> messages, CancellationToken cancellationToken)
+    {
+        var ids = messages.Where(message => !message.IsDeleted).Select(message => message.MessageId).ToList();
+        var updates = _updates is null || ids.Count == 0
+            ? []
+            : await _updates.ListForMessagesAsync(ids, cancellationToken);
+
+        return updates.ToLookup(update => update.MessageId);
+    }
+
+    /// <summary>How many of <paramref name="messages"/>, with their updates, one response has room for.</summary>
+    private static int Fit(
+        IEnumerable<TextMessageRecord> messages, ILookup<Guid, MessageUpdateRecord> updates, int bytes) =>
+        MessagePage.Fit(messages.Select(message =>
+            // Its ids and times, and what it says about its files.
+            2048
+            + (message.Ciphertext?.Length ?? 0)
+            + (message.Content is { } content ? Encoding.UTF8.GetByteCount(content) : 0)
+            + updates[message.MessageId].Sum(MessageUpdateService.SizeOf)), bytes);
+
+    /// <summary>The messages as a client sees them, with their files and updates.</summary>
+    private async Task<List<ChannelMessage>> DescribeAsync(
+        IReadOnlyList<TextMessageRecord> messages,
+        ILookup<Guid, MessageUpdateRecord> updates,
+        CancellationToken cancellationToken)
     {
         var withFiles = messages.Where(message => message is { IsEncrypted: true, IsDeleted: false })
             .Select(message => message.MessageId)
@@ -268,7 +266,8 @@ public sealed class TextChannelService
             : await _attachments.ListAsync(withFiles, cancellationToken);
 
         return messages.Select(message => ToContract(message,
-            attachments is not null && attachments.TryGetValue(message.MessageId, out var files) ? files : null)).ToList();
+            attachments is not null && attachments.TryGetValue(message.MessageId, out var files) ? files : null,
+            updates[message.MessageId].ToList())).ToList();
     }
 
     /// <summary>
@@ -337,14 +336,10 @@ public sealed class TextChannelService
         return trimmed;
     }
 
-    private int PageSize(int? requested) => requested switch
-    {
-        null or <= 0 => _options.DefaultHistoryPageSize,
-        int n => Math.Min(n, _options.MaximumHistoryPageSize)
-    };
-
     private static ChannelMessage ToContract(
-        TextMessageRecord message, IReadOnlyList<MessageAttachment>? attachments = null) => new(
+        TextMessageRecord message,
+        IReadOnlyList<MessageAttachment>? attachments = null,
+        IReadOnlyList<MessageUpdateRecord>? updates = null) => new(
         message.MessageId,
         message.ChannelId,
         message.AuthorId,
@@ -356,5 +351,6 @@ public sealed class TextChannelService
         message.Ciphertext,
         message.Epoch,
         message.SenderDeviceId,
-        message.IsDeleted ? null : attachments);
+        message.IsDeleted ? null : attachments,
+        message.IsDeleted || updates is not { Count: > 0 } ? null : updates);
 }

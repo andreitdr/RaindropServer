@@ -72,6 +72,8 @@ They cover:
   option validation (TLS cannot be switched off), and `LiveKitStartupCheck` against a stub LiveKit that
   answers however the test says
 - the LiveKit room client speaking binary Twirp both ways, and reading Twirp's JSON errors
+- message updates (`MessageUpdateTests.cs`): sending, limits, deletion with the message, listing, reporting
+  an edit and history paging by size
 - schema migrations (`MigrationTests.cs`, SQLite only, a private temp file per test, because the shared
   Postgres/SQL Server test databases would record made-up versions): the runner, the ledger, rollback,
   the newer-than-this-build refusal, and that every table a migration creates is one a reset drops
@@ -376,6 +378,14 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   `TextMessageRecord.IsEncrypted` and merges both tables for history under the same cursor), never
   archived. Plaintext `SendMessage` answers `encryption_required` unless `channels.allowPlaintextMessages`;
   the console's `purge-plaintext` deletes old plaintext and the deleted-message archive.
+- **Message updates** (`Channels/Text/MessageUpdates.cs`, `EncryptedMessageGate.cs`, full reference
+  [`docs/messages.md`](docs/messages.md#edits-reactions-and-replies)): an edit or a reaction is an
+  encrypted MLS application message stored apart in `raindrop_message_updates` (migration 0003), so it takes
+  no history slot, push, unread dot or read-marker move. The server cannot tell the two apart. Needs
+  `SendMessages`, a bound session and `messages.updates.v1`; at most 30 per member and 100 from others per
+  message, 256 KiB each side; the `messages` rate-limit class. Deleting a message or channel removes its
+  updates (`MessageUpdateDeletionListener`). `ReportMessage` takes an `update_id` to report an edit.
+  History pages are also cut at a 384 KiB budget (`MessagePage`), because gRPC refuses over 1 MiB.
 - **Attachments** (`RaindropServer/Attachments/`, full reference [`docs/attachments.md`](docs/attachments.md)):
   files are encrypted by the sender under a per-file key (the Rust core's chunked `raindrop/attachment/v1`
   format), streamed up as ciphertext (`Upload`, a client stream of 256 KiB frames the service writes in
@@ -892,13 +902,13 @@ authenticator code), and the delivery service's
 encrypted files; the bytes live in `IAttachmentStorage`), and for notifications `raindrop_read_markers`,
 `raindrop_notification_mutes` and `raindrop_push_targets` — everything after the first five added as new
 tables, so existing databases gain them without an `ALTER`. The first real migrations add `raindrop_server_bans` (0001),
-`raindrop_invites` and `raindrop_invite_uses` (0002).
+`raindrop_invites` and `raindrop_invite_uses` (0002), `raindrop_message_updates` (0003).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
 is a numbered `SchemaMigration` in `RaindropServer/Data/Migrations/` (listed in `SchemaMigrations.All`,
 numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migrations`. `All` holds
-`0001_server_bans` and `0002_invites` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0001_server_bans`, `0002_invites` and `0003_message_updates` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded

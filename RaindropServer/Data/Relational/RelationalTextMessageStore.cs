@@ -243,8 +243,15 @@ internal sealed class RelationalTextMessageStore : RelationalStore, ITextMessage
         }
     }
 
-    public Task<int> PurgePlaintextAsync(CancellationToken cancellationToken) =>
-        ExecuteAsync($"DELETE FROM {Table}", _ => { }, cancellationToken);
+    public async Task<int> PurgePlaintextAsync(CancellationToken cancellationToken)
+    {
+        // What was said about them goes with them.
+        await ExecuteAsync(
+            $"DELETE FROM {RelationalMessageUpdateStore.Table} WHERE message_id IN (SELECT message_id FROM {Table})",
+            _ => { }, cancellationToken);
+
+        return await ExecuteAsync($"DELETE FROM {Table}", _ => { }, cancellationToken);
+    }
 
     private TextMessageRecord ReadEncrypted(DbDataReader reader) => new()
     {

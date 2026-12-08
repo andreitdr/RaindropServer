@@ -11,7 +11,8 @@ public static class SchemaMigrations
     public static IReadOnlyList<SchemaMigration> All { get; } = Checked(
     [
         new Migration0001ServerBans(),
-        new Migration0002Invites()
+        new Migration0002Invites(),
+        new Migration0003MessageUpdates()
     ]);
 
     /// <summary>

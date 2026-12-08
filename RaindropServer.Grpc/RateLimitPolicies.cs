@@ -14,6 +14,8 @@ public static class RateLimitPolicies
         // Messages.
         ["/raindrop.v1.TextChannelService/SendMessage"] = RateLimitOptions.MessagesPolicy,
         ["/raindrop.v1.TextChannelService/SendEncryptedMessage"] = RateLimitOptions.MessagesPolicy,
+        ["/raindrop.v1.TextChannelService/SendMessageUpdate"] = RateLimitOptions.MessagesPolicy,
+        ["/raindrop.v1.TextChannelService/DeleteMessageUpdate"] = RateLimitOptions.MessagesPolicy,
         ["/raindrop.v1.TextChannelService/DeleteMessage"] = RateLimitOptions.MessagesPolicy,
         ["/raindrop.v1.TextChannelService/ReportMessage"] = RateLimitOptions.MessagesPolicy,
 

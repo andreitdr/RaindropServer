@@ -126,9 +126,23 @@ internal static class ToWire
             wire.SenderDeviceId = Text(device);
         if (message.Attachments is { } attachments)
             wire.Attachments.Add(attachments.Select(ToProto));
+        if (message.Updates is { } updates)
+            wire.Updates.Add(updates.Select(ToProto));
 
         return wire;
     }
+
+    public static Proto.MessageUpdate ToProto(this MessageUpdateRecord update) => new()
+    {
+        UpdateId = Text(update.UpdateId),
+        MessageId = Text(update.MessageId),
+        ChannelId = Text(update.ChannelId),
+        AuthorId = Text(update.AuthorId),
+        SentAt = Time(update.SentAtUtc),
+        Ciphertext = Bytes(update.Ciphertext),
+        Epoch = update.Epoch,
+        SenderDeviceId = Text(update.SenderDeviceId)
+    };
 
     public static Proto.MessageAttachment ToProto(this MessageAttachment attachment)
     {

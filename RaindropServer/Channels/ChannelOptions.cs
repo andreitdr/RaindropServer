@@ -33,6 +33,13 @@ public sealed class ChannelOptions
     /// </summary>
     public int MaximumPastEpochs { get; set; } = 2;
 
+    /// <summary>How many to return to a client that asked for <paramref name="requested"/>.</summary>
+    internal int PageSize(int? requested) => requested switch
+    {
+        null or <= 0 => DefaultHistoryPageSize,
+        int n => Math.Min(n, MaximumHistoryPageSize)
+    };
+
     /// <summary>Reports message and history rules that are impossible, or that contradict each other.</summary>
     public void Validate(ConfigurationReport report)
     {

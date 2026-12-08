@@ -16,6 +16,7 @@ page covers what the server *does* hold and do:
 | Identity layer | Implemented (this page) |
 | MLS delivery service | Implemented (this page) |
 | Encrypted text messages | Implemented — see [Messages](messages.md#end-to-end-encryption) |
+| Encrypted message updates (edits, reactions) | Implemented — see [Messages](messages.md#edits-reactions-and-replies) |
 | Encrypted voice | Implemented — see [Voice](voice.md#end-to-end-encrypted-calls) |
 | Encrypted camera video | Implemented, on the same key — see [Voice](voice.md#camera-video) |
 | Encrypted screen sharing | Implemented, on the same key — see [Voice](voice.md#screen-sharing) |

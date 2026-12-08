@@ -22,6 +22,7 @@ useful end to end:
 | Roles | Role CRUD, assignment, the 14-permission catalogue, built-in `everyone`/`owner`, permission rollouts, the in-memory permission cache | [Roles & permissions](roles-and-permissions.md) |
 | Channels | Text and voice channels, create/rename/delete, `IChannelModule` dispatch, name policy | [Channels](channels.md) |
 | Messages | Send, history paging by cursor, deletion with tombstones, moderator deletion, archived copies | [Messages](messages.md) |
+| Edits, reactions and replies | Encrypted message updates the server stores apart from messages and cannot tell apart (`SendMessageUpdate`, `DeleteMessageUpdate`, `ListMessageUpdates`, `messages.updates.v1`), with per-message limits; replies are an ordinary message with a target inside the encryption. History pages are also cut by size | [Messages](messages.md#edits-reactions-and-replies) |
 | Encrypted messages | `SendEncryptedMessage` for MLS ciphertext, plus the report path that proves a reported message's text with the author's attestation | [Messages](messages.md#reporting-an-encrypted-message) |
 | Attachments | Streamed, resumable uploads and downloads, owner-set size/type rules, local-folder storage, orphan cleanup, encrypted thumbnails, cancel | [Attachments](attachments.md) |
 | Voice | Group calls on a LiveKit sidecar, join/leave, mute/deafen, server-wide mute for everyone, the signalling relay, permission watching, startup/shutdown reconciliation, SFrame-encrypted media (`e2ee.voice.v1`) | [Voice](voice.md) |
@@ -37,7 +38,7 @@ useful end to end:
 | Transport | TLS always (no plain-HTTP mode), self-signed by default, fingerprint pinning, a P-256 server identity key | [Transport security](transport-security.md) |
 | Configuration | `raindrop.json`, `RAINDROP_*` overrides, startup checks, the owner console | [Configuration](configuration.md) |
 | Deployment | Docker image, Compose stack with Postgres/SQL Server and LiveKit, `deploy.sh` over SSH with backups, rollback, a remembered target (`deploy.local.env`), a server setup step and a `ServerCli check` before the swap | [Local development & Docker](local-development-and-docker.md), [Deployment](deployment.md) |
-| Schema migrations | A frozen baseline (`EnsureSchemaAsync`) plus numbered migrations recorded in a ledger table, each in its own transaction, a refusal to start on a database newer than the build, and `ServerCli migrate --script` to print pending SQL (migrations 1 and 2 are the first real ones: the ban and invite tables) | [Database modules](database-modules.md#schema-migrations) |
+| Schema migrations | A frozen baseline (`EnsureSchemaAsync`) plus numbered migrations recorded in a ledger table, each in its own transaction, a refusal to start on a database newer than the build, and `ServerCli migrate --script` to print pending SQL (migrations 1 to 3: the ban, invite and message-update tables) | [Database modules](database-modules.md#schema-migrations) |
 | Kick, ban and invites | Server-level removal of a member (`kick_members`, `ban_members`): a kick for up to `users.maximumKickDays`, a ban until lifted, both ending the member's streams (`removed_from_server`) and committing them out of every channel's group; invite codes (`create_invites`) and an invite-only mode (`users.registration`), behind an `IAdmissionPolicy` seam; console commands and a dashboard card. Known limit: someone banned can make a new identity, which on an invite-only server needs a new invite | [Members](members.md#removing-members-kick-and-ban) |
 | CI | Build + test on every push to `main` and `internal`, self-contained packages for Linux/macOS/Windows on a release or beta tag | [CI & releases](ci-and-releases.md) |
 | Device-key sign-in | `BeginAuth` / `CompleteAuth`: a device signs a one-time challenge bound to this server's identity key and gets a session already bound to it; registers passwordless accounts and new devices of an existing identity. **The client signs in this way only; the password calls remain for now and nothing in the app calls them** | [Users](users.md#signing-in-with-a-device-key) |
@@ -50,9 +51,10 @@ each channel's MLS group through this delivery service. See
 ## Not implemented yet
 
 ### Chat
-- **Message editing.** Messages can only be sent and deleted.
-- **Reactions, threads, pinned messages, typing indicators, mentions and
-  server-side search.** None of these exist in the schema or the API.
+- **Threads, pinned messages, typing indicators and mentions.** None of these exist in the schema or the
+  API.
+- **Search.** The server cannot search encrypted messages, since it cannot read them. Search is planned on
+  the device, over the messages it has decrypted.
 - **Direct messages.** Every conversation is a channel on a server.
 - **Per-channel permission overrides.** Permissions are resolved server-wide;
   `RolePermissionResolver` is the single seam where overrides would go, and nothing outside it would

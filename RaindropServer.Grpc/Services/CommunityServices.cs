@@ -176,15 +176,17 @@ public sealed class ChannelGrpcService : Proto.ChannelService.ChannelServiceBase
     }
 }
 
-/// <summary>Messages in text channels; every rule is <see cref="TextChannelService"/>'s and <see cref="MessageReportService"/>'s.</summary>
+/// <summary>Messages in text channels; every rule is <see cref="TextChannelService"/>'s, <see cref="MessageUpdateService"/>'s and <see cref="MessageReportService"/>'s.</summary>
 public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChannelServiceBase
 {
     private readonly TextChannelService _text;
+    private readonly MessageUpdateService _updates;
     private readonly MessageReportService _reports;
 
-    public TextChannelGrpcService(TextChannelService text, MessageReportService reports)
+    public TextChannelGrpcService(TextChannelService text, MessageUpdateService updates, MessageReportService reports)
     {
         _text = text;
+        _updates = updates;
         _reports = reports;
     }
 
@@ -241,6 +243,41 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
                 new DeleteMessageRequest(Id(request.MessageId, "message_id")), context.CancellationToken)).ToProto()
         };
 
+    public override async Task<Proto.SendMessageUpdateResponse> SendMessageUpdate(
+        Proto.SendMessageUpdateRequest request, ServerCallContext context) =>
+        new()
+        {
+            Update = (await _updates.SendAsync(context.Session(),
+                new SendMessageUpdateRequest(Id(request.MessageId, "message_id"), request.Update.ToByteArray()),
+                context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.DeleteMessageUpdateResponse> DeleteMessageUpdate(
+        Proto.DeleteMessageUpdateRequest request, ServerCallContext context) =>
+        new()
+        {
+            Changed = await _updates.DeleteAsync(
+                context.Session(), Id(request.UpdateId, "update_id"), context.CancellationToken)
+        };
+
+    public override async Task<Proto.ListMessageUpdatesResponse> ListMessageUpdates(
+        Proto.ListMessageUpdatesRequest request, ServerCallContext context)
+    {
+        var page = await _updates.ListAsync(context.Session(),
+            new ListMessageUpdatesRequest(
+                Id(request.ChannelId, "channel_id"),
+                request.HasBefore ? request.Before : null,
+                request.HasLimit ? request.Limit : null),
+            context.CancellationToken);
+
+        var response = new Proto.ListMessageUpdatesResponse { Updates = { page.Updates.Select(update => update.ToProto()) } };
+
+        if (page.NextCursor is { } cursor)
+            response.NextCursor = cursor;
+
+        return response;
+    }
+
     public override async Task<Proto.ReportMessageResponse> ReportMessage(
         Proto.ReportMessageRequest request, ServerCallContext context)
     {
@@ -258,7 +295,8 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
                 request.Type,
                 request.Attestation.ToByteArray(),
                 request.HasReason ? request.Reason : null,
-                attested),
+                attested,
+                OptionalId(request.HasUpdateId, request.UpdateId, "update_id")),
             context.CancellationToken);
 
         return new Proto.ReportMessageResponse { Report = report.ToProto() };

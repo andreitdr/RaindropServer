@@ -80,6 +80,48 @@ proves who wrote it. `MessageReportService` does this.
   `attachments: [{attachmentId, ciphertextSha256}]`, and the server checks both the signature and that
   those are the files stored with **this** message, so words cannot be paired with another file.
 
+## Edits, reactions and replies
+
+**An edit or a reaction is a message update, not a message.** It is encrypted like a message: an MLS
+application message in the channel's group, whose `MessagePayload` has type `edit` or `reaction`. But it is
+stored apart, in `raindrop_message_updates`, tied to the message it changes. That is why updates are not
+sent as ordinary messages: an accepted message pushes, marks the channel unread and takes a slot in
+history, and an edit or a reaction must do none of those. An update takes no history slot, sends no push,
+leaves no unread dot and moves no read marker.
+
+The server cannot tell an edit from a reaction, or read either. It learns who updated which message, and
+when. Everything else is inside the ciphertext.
+
+- **Sending.** `SendMessageUpdate(message_id, update)` needs `SendMessages`, a session bound to a device and
+  the capability `messages.updates.v1`. `MessageUpdateService` runs the same ciphertext checks as a message
+  (`EncryptedMessageGate`: an MLS application message for this channel's group, a current epoch, the size
+  cap), then stores the update and sends `message_updated` to everyone who can see the channel. Updates to a
+  message apply in the order the server accepted them (`sent_at`).
+- **Limits.** A member can make 30 updates to one message, and members other than the author 100 between
+  them. The author is counted apart so that others cannot use up the room an edit needs. The author's updates to a
+  message may hold 256 KiB of ciphertext, and everybody else's another 256 KiB. Past a limit the answer is `too_many_updates`. `SendMessageUpdate` and `DeleteMessageUpdate` share the `messages`
+  rate-limit class.
+- **Taking one back.** `DeleteMessageUpdate(update_id)`: your own always, anyone else's with
+  `ManageMessages`. Nothing of it is kept; `changed` is false when it was already gone. Others get
+  `message_update_removed`.
+- **Reading them.** History carries each message's updates in `ChannelMessage.updates`, oldest first (and
+  none for a deleted message); events carry it empty. A device that was away reads the channel's updates
+  with `ListMessageUpdates`, newest page first, by the same kind of cursor as history. Each update uses up
+  one of its sender's MLS message keys, so the device has to decrypt them in order with the messages it
+  missed, not afterwards.
+- **Deletion.** Deleting a message, or its channel, removes its updates (`MessageUpdateDeletionListener`),
+  and so does `purge-plaintext`. Unlike a message, an update leaves no tombstone.
+- **Reporting an edit.** `ReportMessage` takes an `update_id`. The attestation is then the edit's, checked
+  against the device that sent the edit. An update that is not an edit of that message by its author is
+  `update_not_found`.
+- **What clients check.** The server cannot tell whether an update is honest, so a client honours an edit
+  only if the encryption proves its sender is the message's author and the encrypted `target_message_id` is
+  the message the update is attached to (so the server cannot move an edit to another message). A reaction
+  must be exactly one grapheme.
+
+**A reply** is an ordinary text or files message whose encrypted payload carries `target_message_id`. The
+server knows nothing of it, and an older app shows it as a normal message.
+
 ## Deletion is a tombstone
 
 **Deleting a message keeps the row.** The text is nulled and `deleted_at`/`deleted_by` are set, so the
@@ -157,6 +199,11 @@ History is paged **backwards, newest page first**, through an opaque cursor
 and the id is what breaks the tie — so a page boundary always falls between two specific rows, and
 paging can neither repeat nor skip a message.
 
+**A page is also cut by size.** gRPC refuses a response over 1 MiB, so a page stops once its ciphertext
+reaches a 384 KiB budget (`MessagePage`), even when fewer than `limit` messages fit. `next_cursor` then
+points just past the last one returned. A client therefore follows cursors rather than counting messages.
+The same budget applies to `ListMessageUpdates`.
+
 Each page itself arrives in **chronological order** (the order it should be rendered in);
 `next_cursor` leads further into the past, and is absent at the beginning of the channel.
 
@@ -193,7 +240,10 @@ All authenticated. `raindrop.v1.TextChannelService`:
 | `SendMessage` | Post a plaintext message — refused with `encryption_required` unless `allowPlaintextMessages` |
 | `GetHistory` | One page of history, newest page first; follow `next_cursor`. `around_message_id` or `after` read around a message or forwards instead |
 | `DeleteMessage` | Delete a message: your own always, anyone else's with `ManageMessages` |
-| `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, and `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one |
+| `SendMessageUpdate` | Edit a message or react to it (`message_id`, `update`), encrypted — needs `SendMessages`, a bound session and `messages.updates.v1` |
+| `DeleteMessageUpdate` | Take an update back: your own always, anyone else's with `ManageMessages`; `changed` |
+| `ListMessageUpdates` | A channel's updates by time, newest page first, for a device that was away |
+| `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one — and `update_id` when the text is an edit's |
 | `ListReports` | A channel's reports, newest first — needs `ManageMessages` there |
 
 ### Domain contracts
@@ -220,7 +270,8 @@ Defined in
 On top of the [channel error codes](channels.md#error-codes): `invalid_message`,
 `message_too_long`, `message_not_found`, `invalid_cursor`, and for encryption `encryption_required`,
 `device_required`, `invalid_mls_message`, `wrong_group`, `group_not_found`, `stale_epoch`, and for
-reports `not_encrypted`, `invalid_attestation`, `invalid_reason`. A message carrying files can also
+reports `not_encrypted`, `invalid_attestation`, `invalid_reason`, and for updates `too_many_updates` and
+`update_not_found`. A message carrying files can also
 be refused with the [attachment error codes](attachments.md#api) (`attachments_disabled`,
 `too_many_attachments`, `attachment_not_found`, `attachment_already_sent`, `upload_incomplete`,
 `invalid_attachment`).
@@ -230,7 +281,8 @@ be refused with the [attachment error codes](attachments.md#api) (`attachments_d
 - [Channels](channels.md) — the container messages live in, and where `IChannelModule` deletes them.
 - [Database modules](database-modules.md) — the `raindrop_deleted_messages` table.
 - [Notifications](notifications.md) — unread state, which compares read markers with these message positions.
-- [Events](events.md) — `message.created` and `message.deleted` (the tombstone) are pushed to every
+- [Events](events.md) — `message.created`, `message.deleted` (the tombstone), `message.updated` and
+  `message.update_removed` are pushed to every
   member who can see the channel, so a connected client need not poll history.
 - The client's [messages & chat doc](../../RaindropClient/docs/messages-chat.md) — following the event
   stream, optimistic send and its echo, and how tombstones are rendered.

@@ -108,4 +108,9 @@ public sealed record ServerIdentity(
     /// (<c>GetHistoryRequest.around_message_id</c> and <c>after</c>).
     /// </summary>
     public const string HistoryAroundCapability = "history.around.v1";
+
+    /// <summary>
+    /// Advertised when messages can be edited and reacted to (<c>TextChannelService.SendMessageUpdate</c>).
+    /// </summary>
+    public const string MessageUpdatesCapability = "messages.updates.v1";
 }

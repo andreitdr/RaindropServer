@@ -104,6 +104,10 @@ public interface IDatabaseDriver
     IMessageReportStore CreateMessageReportStore(DatabaseOptions options) =>
         throw new NotSupportedException($"The '{Name}' database driver does not support message reports.");
 
+    /// <summary>Creates the persistence for updates to messages. Same default as <see cref="CreateDeviceStore"/>.</summary>
+    IMessageUpdateStore CreateMessageUpdateStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support updates to messages.");
+
     /// <summary>
     /// Creates the persistence for attachment records — the encrypted files added to messages. Only the
     /// records: the bytes are kept by an <see cref="IAttachmentStorage"/>. Same default as

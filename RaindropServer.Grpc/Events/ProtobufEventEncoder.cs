@@ -48,6 +48,14 @@ public sealed class ProtobufEventEncoder : IEventEncoder
 
         (ServerEventTypes.MessageCreated, ChannelMessage message) => new() { MessageCreated = message.ToProto() },
         (ServerEventTypes.MessageDeleted, ChannelMessage message) => new() { MessageDeleted = message.ToProto() },
+        (MessageUpdateService.MessageUpdated, MessageUpdateRecord update) => new() { MessageUpdated = update.ToProto() },
+        (MessageUpdateService.MessageUpdateRemoved, MessageUpdateRemovedEvent removed) => new()
+        {
+            MessageUpdateRemoved = new Proto.MessageUpdateRemovedEvent
+            {
+                ChannelId = Text(removed.ChannelId), MessageId = Text(removed.MessageId), UpdateId = Text(removed.UpdateId)
+            }
+        },
         (MessageReportService.MessageReported, MessageReportSummary report) => new() { MessageReported = report.ToProto() },
 
         (ServerEventTypes.ChannelCreated, ChannelSummary channel) => new() { ChannelCreated = channel.ToProto() },

@@ -23,6 +23,10 @@ namespace RaindropServer.Channels.Text;
 /// <c>Attachments</c> lists the encrypted files the message carries, by id — their names, types and
 /// keys are inside the ciphertext. Null for a message without files, and for a deleted one.
 /// </para>
+/// <para>
+/// <c>Updates</c> lists the edits and reactions to the message, oldest first. Only history carries them:
+/// in an event it is null, as it is for a message with none and for a deleted one.
+/// </para>
 /// </remarks>
 public record ChannelMessage(
     Guid MessageId,
@@ -36,7 +40,8 @@ public record ChannelMessage(
     byte[]? Ciphertext = null,
     long? Epoch = null,
     Guid? SenderDeviceId = null,
-    IReadOnlyList<MessageAttachment>? Attachments = null);
+    IReadOnlyList<MessageAttachment>? Attachments = null,
+    IReadOnlyList<MessageUpdateRecord>? Updates = null);
 
 /// <summary>An encrypted file a message carries, as far as the server can describe it.</summary>
 /// <param name="AttachmentId">What to pass to <c>AttachmentService.Download</c>.</param>
