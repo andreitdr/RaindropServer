@@ -47,19 +47,25 @@ They cover:
   offsets)
 - rate limits (`RateLimitTests.cs`: the token bucket, the four classes, the idle sweep, the method→class
   table, validation), plus the `GrpcTests` cases for a member who posts too fast and for per-address
-  limits on registering and password sign-in (`GrpcServer.StartAsync` takes `rateLimits` and `e2ee`)
+  limits on the sign-in calls (`GrpcServer.StartAsync` takes `rateLimits` and `e2ee`)
 - notifications (`NotificationTests.cs`): read markers and the floor, mutes, the push dispatcher's rules
   and payload against a fake gateway, cleanup, and reading history around a message; plus the new
   `StoreTests` cases for the three notification stores, `FindLatestAsync`, `ReadHistoryAfterAsync` and
   microsecond message times on every database
 - kick, ban and invites (`ModerationTests.cs`, over gRPC: a kick ends the stream as `removed_from_server`
-  and the others see `member_left` with reason `kicked`; a kick lasts until its end and then rejoin works
+  and the others see `member_left` with reason `kicked`; a kick lasts until its end and then signing in again works
   (fake clock); a ban holds until lifted, and an erased account cannot re-register around it; the
   owner / self / more-permissions guards; kick length limits; invite-only flows; withdrawn and expired
   invites; code normalisation), `ModerationStoreTests` (the invite last-use race and ban replacement, on
   every test database), `DeviceAuthTests` (a removed member's device sign-in and new device are refused
   until the door opens, and a refused new account is never written) and the moderation endpoints in
   `DashboardTests` (`GrpcServer.StartAsync` takes `users` and `time`, `RegisterAsync` an `inviteCode`)
+- the security cleanup (`SecurityCleanupTests.cs`): an erased account's id comes back only with its own
+  identity key, erasing revokes its devices even when retention runs out (`RetentionCleanupService`
+  calls the `IErasureListener`s), migration 3 forgets password hashes and key backups, and an IPv6 network
+  is one caller in `CallerAddress`. Test servers sign members in with device keys, as the client does:
+  `GrpcServer.RegisterAsync` / `SignInAsync` / `SignInAgainAsync`, `GrpcServer.ServerKey`, and
+  `StartAsync(withIdentityKey: false)` for a server with no identity key
 - the MLS envelope parser and device certificates, against real fixtures from the Rust core
   (`RaindropServer.Tests/Fixtures/*.hex`)
 - Ed25519 (RFC 8032 vectors) and the server identity key
@@ -91,11 +97,9 @@ the protos come from `../RaindropProto` because the server serves no reflection:
 grpcurl -insecure -import-path ../RaindropProto -proto raindrop/v1/server.proto localhost:5001 raindrop.v1.ServerService/GetServerInfo
 ```
 
-```bash
-grpcurl -insecure -import-path ../RaindropProto -proto raindrop/v1/users.proto -d '{"user_id":"<uuid>","username":"alice","password":"correct horse"}' localhost:5001 raindrop.v1.UserService/Register
-```
-
-Authenticated calls carry the token that came back from registering or logging in:
+Signing in needs a device key (`BeginAuth`, then `CompleteAuth` with a signature and certificate), so
+grpcurl cannot do it by hand: sign in with the client, or see `GrpcServer.SignInAsync` in the tests.
+There are no passwords. Authenticated calls carry the token the sign-in returned:
 
 ```bash
 grpcurl -insecure -import-path ../RaindropProto -proto raindrop/v1/members.proto -H "authorization: Bearer <token>" localhost:5001 raindrop.v1.MemberService/ListMembers
@@ -192,7 +196,7 @@ A solution of eleven projects targeting `net10.0` (`RaindropServer.Tests` and `P
 xUnit suites), built against the sibling RaindropProto checkout:
 
 - **RaindropServer** (`RaindropServer/`) — the library: hosts an ASP.NET Core app on a background
-  thread and owns the domain layer (users, sessions, password hashing, the member roster and presence,
+  thread and owns the domain layer (users, sessions, the member roster and presence,
   roles and permissions, channels and their messages, push events, the database abstraction). **It
   knows no transport** — no gRPC or protobuf package — and maps no route of its own except the voice
   signalling relay's (`VoiceSignalRoutes`).
@@ -253,8 +257,8 @@ contract records are not protobuf types and must stay that way.
 - **Authentication**: `RaindropInterceptor` resolves `authorization: Bearer <token>` metadata through
   `ISessionStore.TryValidate` before any handler runs (`missing_token`, `invalid_session`) — for every
   call shape, streams included. Right after, it takes one token from the account's bucket for the
-  method's policy class (`AccountRateLimiter.Acquire`, `RateLimitPolicies.For`; see **Configuration**). A method marked `[AllowAnonymous]` skips it; twelve do (`GetServerInfo`,
-  the five password sign-in calls, `BeginAuth`/`CompleteAuth`/`RequestRecovery`, and `GetSealedRoot`/`StartPairing`/`TakePairingApproval`). Handlers read the caller with `context.Session()`.
+  method's policy class (`AccountRateLimiter.Acquire`, `RateLimitPolicies.For`; see **Configuration**). A method marked `[AllowAnonymous]` skips it; nine do (`GetServerInfo`,
+  `GetUserStatus`, `CheckUsername`, `BeginAuth`/`CompleteAuth`/`RequestRecovery`, and `GetSealedRoot`/`StartPairing`/`TakePairingApproval`). Handlers read the caller with `context.Session()`.
 - **Errors**: services and the library throw `ApiException` (`ApiException.Conflict("username_taken",
   …)`). Its `ApiErrorKind` picks the gRPC status (BadRequest→INVALID_ARGUMENT, Unauthorized→
   UNAUTHENTICATED, Forbidden→PERMISSION_DENIED, NotFound→NOT_FOUND, Conflict→FAILED_PRECONDITION,
@@ -321,7 +325,7 @@ Two consequences worth remembering:
 
 - The identity key file **must persist** (and the certificate should). Losing the key locks out every
   client that pinned it. In Docker both live on a mounted volume for exactly this reason.
-- Nothing sensitive goes in a URL or a header: ids, usernames and passwords travel inside protobuf
+- Nothing sensitive goes in a URL or a header: ids and usernames travel inside protobuf
   request bodies; metadata carries only the session token.
 
 This is transport encryption: the server can read everything it stores and relays. End-to-end
@@ -334,14 +338,16 @@ core in `../RaindropCrypto`); **the server holds public keys and opaque blobs on
 the identity layer, the MLS delivery service, encrypted text messages and encrypted calls.
 
 - **Identity key per user** (Ed25519, public half stored in `raindrop_user_identities`); the first
-  device registered establishes it, later certificates signed by another key get `identity_mismatch`.
+  device signed in establishes it, later certificates signed by another key get `identity_mismatch`.
 - **Devices** (`raindrop_devices`) are registered from a certificate (`E2ee/DeviceCertificate.cs`,
   parsed from the exact bytes the Rust core writes — the signature covers the ids *as text*, so they
   are never re-formatted) and revoked, never deleted.
-- **Session binding**: a password opens a session, a device key *binds* it — `UserSession.DeviceId`,
-  set by `DeviceService.BindSessionAsync` after the device signs a one-time challenge. Revoking another
-  device, replacing the backup and approving a link need a bound session, so a password alone cannot
-  take the owner's devices or backup away. Revoking a device ends its sessions.
+- **Session binding**: there are no passwords; a device key opens a session already bound to it
+  (`CompleteAuth`, `UserSession.DeviceId`; `DeviceService.BindSessionAsync` is the older route for an
+  unbound session). Revoking another device, approving a pairing and leaving the server need a bound
+  session. `RegisterDevice` needs one too and only re-confirms the session's own device
+  (`certificate_mismatch` for any other certificate), so a new device always goes through `CompleteAuth`,
+  where the authenticator is asked for. Revoking a device ends its sessions.
 - **Recovery wait** (`raindrop_pending_recoveries`, `UserService.RequestRecovery`): a device that proves
   it holds the identity key but has no authenticator code is let in after `E2eeOptions.RecoveryWait`
   (`users.recoveryWaitDays`, 7 by default, 0 = never); `e2ee.recovery.changed` tells the account and any
@@ -349,9 +355,13 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
 - **Reclaiming an account** (`AccountClaimService`, console `reclaim <user>`): a one-time claim code,
   redeemed in `CompleteAuth` (`claim_code`), resets the old identity visibly and hands the account to
   a new one. See `docs/e2ee.md#reclaiming-an-account`.
-- **Key backup** (`raindrop_key_backups`), **device linking** through `IDeviceLinkRelay` (in memory,
-  opaque offer/approval; the link code's commitment stops the server substituting keys), **identity
-  reset** with the password (publishes `e2ee.identity.reset`).
+- **Gone:** the per-server key backup (`IKeyBackupStore`; `raindrop_key_backups` stays, empty), device
+  linking (`IDeviceLinkRelay`; pairing replaced it) and `ResetIdentity`. A claim code still resets an
+  identity, and publishes `e2ee.identity.reset`.
+- **Erased accounts keep their identity key.** `ErasedMemberCleanup`, an `IErasureListener`, revokes the
+  devices and drops the vault, authenticator and waits but keeps the public key, and `CompleteAuth`
+  refuses (`invalid_credentials`) another identity's certificate for an erased id before writing
+  anything, so nobody can take over an id along with its authorship.
 - **Delivery service** (`MlsDeliveryService`): one MLS group per channel at a time, named by its
   **generation** (group id = channel UUID, 16 big-endian bytes, for generation 0; those plus the
   generation as 8 big-endian bytes after a reset). A group nobody can process is replaced by
@@ -391,7 +401,7 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   files is attested under `raindrop/message-attestation/v2`, which also signs each file's id and ciphertext
   hash; the server checks those against the files stored with the message.
 - Ed25519 verification is BouncyCastle, confined to `Security/Ed25519Signatures.cs` (.NET has none).
-- Seams: `IDeviceStore`/`IKeyBackupStore` (driver factories with refusing defaults), `IDeviceLinkRelay`,
+- Seams: `IDeviceStore` (a driver factory with a refusing default), `IPairingRelay`,
   `IDeviceListener`, `ISessionStore.BindDevice`/`RemoveAllForDevice` (refusing defaults), `E2eeOptions`;
   `IE2eeMembershipPolicy`, `IMlsGroupStore`/`IKeyPackageStore`/`IWelcomeStore`; registered by
   `AddRaindropE2ee`, called from `AddRaindropServer`. Capabilities `e2ee.devices.v1`, `e2ee.delivery.v1`;
@@ -405,30 +415,37 @@ live in the library next to `UserService` — it returns them, and the gRPC laye
 
 The lifecycle (`UserStatus`) is the thing to keep straight:
 
-- **First login is registration.** A client arrives with only its GUID, claims an unused username and
-  sets a password, and gets a session back in the same call.
+- **First sign-in is registration.** A client arrives with only its GUID and a device key, claims an
+  unused username, and gets a session back in the same call (`CompleteAuth`). There are no passwords.
 - **Usernames are unique per server**, compared on a lower-cased `username_normalized` column with a
   unique index. The same person can be `alice` here and `alice42` elsewhere.
 - **Sessions live in memory only** (`InMemorySessionStore`) and are deliberately never persisted, so
   a restart logs everyone out. Clients log out when they close; a 12-hour idle timeout is the backstop
   (an open event stream renews its session, and its heartbeat timeout ends it when the client is gone).
-- **Leaving preserves or erases.** `LeftDataPreserved` keeps the username (still reserved) and
-  password until `data_expires_at`, capped at two years by `UserOptions.MaximumDataRetention`;
+- **Leaving preserves or erases.** `LeftDataPreserved` keeps the username (still reserved) until
+  `data_expires_at`, capped at two years by `UserOptions.MaximumDataRetention`;
   `RetentionCleanupService` sweeps expired ones on a timer and at startup. `Erased` nulls the
-  username and password immediately.
+  username immediately. Leaving needs a device-bound session. Once an account is erased (by
+  `UserService.LeaveAsync` or the sweep) every `IErasureListener` (`Users/`, `TryAddEnumerable`) is called;
+  `ErasedMemberCleanup` is the E2EE one.
 - **A moderator can remove a member** (`Removed`, state name `removed`; see **Members**). The account keeps
   its username and data, with no expiry sweep, and the member comes back when the removal is over. Before
   an account is created or brought back, `UserService` asks an `IAdmissionPolicy`
-  (`AdmissionRequest(UserId, Kind NewAccount|Returning, InviteCode)`) from `RegisterAsync`,
-  `RegisterForDeviceAsync`, `RejoinAsync`, `RejoinForDeviceAsync`, `LoginAsync` for a removed account and
-  `CheckReturningAsync` (which `DeviceAuthService.CompleteAsync` calls for a removed account before adding
+  (`AdmissionRequest(UserId, Kind NewAccount|Returning, InviteCode)`) from
+  `RegisterForDeviceAsync`, `RejoinForDeviceAsync` and `CheckReturningAsync` (which `DeviceAuthService.CompleteAsync` calls for a removed account before adding
   anything, so a removed member cannot even register a new device). The default is `ModerationAdmission`.
 - **The UUID row always survives.** Messages are linked to the UUID, so an erased account leaves a
-  tombstone row rather than a deleted one — and that UUID may register again from scratch.
+  tombstone row rather than a deleted one — and that UUID may register again from scratch, but only
+  with the identity key it had (see **End-to-end encryption**). When it does, `Roles/ErasedAccountRoles`,
+  an `IAdmissionPolicy` registered ahead of `ModerationAdmission`, first clears the roles the erased
+  account left (`RoleService.ClearForNewAccountAsync`), and refuses with `last_owner` if it was the sole
+  owner.
 
-Passwords are PBKDF2-HMAC-SHA256, 210,000 iterations, per-password salt, stored self-describing as
-`pbkdf2-sha256$<iterations>$<salt>$<hash>` so the work factor can be raised later without
-invalidating anything.
+Raindrop accounts have no passwords; `raindrop_users.password_hash` is always NULL (migration 3 cleared
+it; the column stays). `IPasswordHasher`/`Pbkdf2PasswordHasher` (PBKDF2-HMAC-SHA256, 210,000 iterations,
+per-password salt, `pbkdf2-sha256$<iterations>$<salt>$<hash>`) remain only for the owner dashboard's own
+sign-in. The per-address limit for calls with no session counts an IPv6 caller by its /64 and an
+IPv4-mapped address as IPv4 (`Security/CallerAddress`, also used by the dashboard).
 
 ### Members
 
@@ -841,7 +858,7 @@ clients exactly like a call's.
 
 `IDatabaseDriver` is the whole contract: a name, a store per kind of data (`IUserStore`,
 `IChannelStore`, `IRoleStore`, `ITextMessageStore`, `IDeletedMessageStore`, `IVoiceMuteStore`,
-`IAttachmentStore`, `IReadMarkerStore`, `INotificationMuteStore`, `IPushTargetStore`, and `IDeviceStore`/`IKeyBackupStore`/`IServerBanStore`/`IInviteStore`, whose factories have refusing default implementations so older
+`IAttachmentStore`, `IReadMarkerStore`, `INotificationMuteStore`, `IPushTargetStore`, and `IDeviceStore`/`IServerBanStore`/`IInviteStore`, whose factories have refusing default implementations so older
 drivers still load), idempotent baseline schema DDL (`EnsureSchemaAsync`), schema migrations (`GetSchemaStatusAsync`,
 `MigrateSchemaAsync`; default bodies that do nothing, so a non-relational driver still loads), and its dev-only counterpart
 `ResetSchemaAsync` (drops every table, refuses by default so an older driver still loads) — see
@@ -883,7 +900,7 @@ it a unique `Name`. The tables are `raindrop_users`, `raindrop_channels`, `raind
 `raindrop_deleted_messages` (the owner-only archive of deleted
 message text), `raindrop_permission_rollouts` (which one-time permission grants this database has had),
 `raindrop_voice_mutes` (members muted for everyone), and for end-to-end encryption
-`raindrop_user_identities`, `raindrop_devices`, `raindrop_key_backups`, `raindrop_identity_vaults`,
+`raindrop_user_identities`, `raindrop_devices`, `raindrop_identity_vaults`,
 `raindrop_authenticators`, `raindrop_pending_recoveries` (devices waiting to be let in without an
 authenticator code), and the delivery service's
 `raindrop_mls_groups`, `raindrop_mls_commits`, `raindrop_mls_commit_devices`, `raindrop_mls_key_packages`,
@@ -898,7 +915,9 @@ tables, so existing databases gain them without an `ALTER`. The first real migra
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
 is a numbered `SchemaMigration` in `RaindropServer/Data/Migrations/` (listed in `SchemaMigrations.All`,
 numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migrations`. `All` holds
-`0001_server_bans` and `0002_invites` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0001_server_bans`, `0002_invites` and `0003_clear_legacy_credentials` (sets every `password_hash` to
+NULL and empties `raindrop_key_backups`, whose column and table stay because the baseline would recreate
+them; **not reversible**, so going back to an older build needs a database backup) so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded
@@ -965,7 +984,7 @@ tables and rules: [users](docs/users.md#user-api), [members](docs/members.md#mem
 [events](docs/events.md). Every error reason is in
 `../RaindropProto/docs/errors.md`.
 
-Login deliberately answers `invalid_credentials` for an unknown UUID as well as a wrong password, so
+`CompleteAuth` deliberately answers `invalid_credentials` for an unknown UUID or device as well as a bad signature, so
 the API cannot be used to enumerate who is on the server. `UpdateRole` leaves out what it is not
 changing (`optional` name and position, a `PermissionSet` wrapper — absent keeps, empty clears);
 `AssignRole`/`UnassignRole` answer `changed: false` rather than an error when nothing changed. A channel
@@ -999,7 +1018,7 @@ signed-in calls per **account**, not per device: `AccountRateLimiter` keeps an i
 it. The classes (`RateLimitPolicies`) are `messages`, `uploads`, `changes` and `default`, each a `burst`
 and `perMinute`; a refusal is `rate_limited` (`RESOURCE_EXHAUSTED`) with a `RetryInfo`. The anonymous
 per-address limit (`RequestThrottle`, `anonymousRequestsPerMinute`) covers `BeginAuth`, `CompleteAuth`,
-`RequestRecovery`, `GetSealedRoot`, `StartPairing`, `Register`, `Login`, `Rejoin`, `CheckUsername` and
+`RequestRecovery`, `GetSealedRoot`, `StartPairing`, `CheckUsername` and
 `GetUserStatus`; `GetServerInfo` and `TakePairingApproval` are not counted.
 
 The `attachments` section is `enabled`, `storagePath` (relative to the executable; back it up with the
@@ -1066,7 +1085,8 @@ Connection string examples per provider:
 
 The `roles` section is `defaultMemberPermissions` (permission *names*, seeding the `everyone` role
 the first time this server runs and never afterwards), and `firstMemberBecomesOwner`. The
-obsolete `channelCreatorModeratesOwnChannels` is still accepted but only produces a warning. A permission name this build does not have is a startup error naming the
+obsolete `channelCreatorModeratesOwnChannels` is still accepted but only produces a warning, as does
+`users.minimumPasswordLength` (there are no passwords). A permission name this build does not have is a startup error naming the
 setting, rather than a role that silently grants less than the owner meant.
 
 Relative TLS certificate paths resolve against the executable's directory; the SQLite path is

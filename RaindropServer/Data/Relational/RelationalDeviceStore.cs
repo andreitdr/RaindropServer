@@ -4,9 +4,9 @@ using RaindropServer.E2ee;
 namespace RaindropServer.Data.Relational;
 
 /// <summary>
-/// The <see cref="IDeviceStore"/> and <see cref="IKeyBackupStore"/> every SQL driver shares, written to
+/// The <see cref="IDeviceStore"/> every SQL driver shares, written to
 /// the same rules as <see cref="RelationalUserStore"/>: named <c>@parameters</c>, no dialect functions,
-/// UUIDs as text. Keys, certificates and backups are opaque byte columns.
+/// UUIDs as text. Keys and certificates are opaque byte columns.
 /// </summary>
 internal sealed class RelationalDeviceStore : RelationalStore, IDeviceStore
 {
@@ -186,60 +186,4 @@ internal sealed class RelationalDeviceStore : RelationalStore, IDeviceStore
         foreach (var id in ids)
             AddValue(command, $"@{prefix}{i++}", id.ToString());
     }
-}
-
-internal sealed class RelationalKeyBackupStore : RelationalStore, IKeyBackupStore
-{
-    public const string Table = "raindrop_key_backups";
-
-    public RelationalKeyBackupStore(RelationalDatabaseDriver driver, string connectionString)
-        : base(driver, connectionString)
-    {
-    }
-
-    public Task<KeyBackupRecord?> FindAsync(Guid userId, CancellationToken cancellationToken) =>
-        FindOneAsync($"SELECT user_id, blob_data, updated_at FROM {Table} WHERE user_id = @user_id",
-            command => AddValue(command, "@user_id", userId.ToString()),
-            reader => new KeyBackupRecord(
-                Guid.Parse(reader.GetString(0)),
-                reader.GetFieldValue<byte[]>(1),
-                Driver.ReadTimestamp(reader, 2)),
-            cancellationToken);
-
-    public async Task PutAsync(KeyBackupRecord backup, CancellationToken cancellationToken)
-    {
-        void Bind(DbCommand command)
-        {
-            AddValue(command, "@user_id", backup.UserId.ToString());
-            AddBytes(command, "@blob", backup.Blob);
-            AddTimestamp(command, "@updated_at", backup.UpdatedAtUtc);
-        }
-
-        // Update-then-insert rather than a dialect's upsert, to stay inside the SQL all three share.
-        var updated = await ExecuteAsync(
-            $"UPDATE {Table} SET blob_data = @blob, updated_at = @updated_at WHERE user_id = @user_id",
-            Bind, cancellationToken);
-
-        if (updated > 0)
-            return;
-
-        try
-        {
-            await ExecuteAsync(
-                $"INSERT INTO {Table} (user_id, blob_data, updated_at) VALUES (@user_id, @blob, @updated_at)",
-                Bind, cancellationToken);
-        }
-        catch (DbException)
-        {
-            // Another request inserted first; this one's content still wins.
-            await ExecuteAsync(
-                $"UPDATE {Table} SET blob_data = @blob, updated_at = @updated_at WHERE user_id = @user_id",
-                Bind, cancellationToken);
-        }
-    }
-
-    public Task DeleteAsync(Guid userId, CancellationToken cancellationToken) =>
-        ExecuteAsync($"DELETE FROM {Table} WHERE user_id = @user_id",
-            command => AddValue(command, "@user_id", userId.ToString()),
-            cancellationToken);
 }

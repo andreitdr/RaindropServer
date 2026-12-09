@@ -115,7 +115,6 @@ public static class Sessions
             UserId = userId ?? Guid.NewGuid(),
             Username = name,
             UsernameNormalized = name,
-            PasswordHash = "x",
             Status = UserStatus.Active,
             CreatedAtUtc = DateTime.UtcNow
         };

@@ -20,7 +20,7 @@ Raindrop is four repositories, checked out side by side in one folder:
 | [RaindropClient](../../RaindropClient/docs/README.md) | The Flutter app for macOS, Windows, Linux, iOS and Android; compiles RaindropCrypto into itself | [docs](../../RaindropClient/docs/README.md) |
 
 The server's part in encryption is to carry bytes it cannot read: it stores ciphertext, runs the MLS
-delivery service, and relays device links. The formats it has to agree with the core on are listed in
+delivery service, and relays pairing blobs. The formats it has to agree with the core on are listed in
 [RaindropCrypto's wire contracts](../../RaindropCrypto/docs/wire-contracts.md); the server side of the
 same formats is [E2EE](e2ee.md).
 
@@ -32,8 +32,8 @@ same formats is [E2EE](e2ee.md).
 | [gRPC services & DI wiring](grpc-services.md) | The `raindrop.v1` services, authentication, how errors arrive, `IRouteContributor`, `AddRaindropServer`/`AddRaindropGrpc` and friends |
 | [Wire format](wire-formats.md) | Protobuf over gRPC, and the three things that are not |
 | [Transport security](transport-security.md) | TLS, self-signed certificates, fingerprint pinning |
-| [End-to-end encryption](e2ee.md) | Identity keys, devices, session binding, key backup and device linking, and the MLS delivery service (groups, commits, key packages, Welcomes) — the server side of E2EE |
-| [Users](users.md) | Registration, login, sessions, leaving/rejoining, password hashing, User API |
+| [End-to-end encryption](e2ee.md) | Identity keys, devices, session binding, the identity vault, authenticator and pairing relay, and the MLS delivery service (groups, commits, key packages, Welcomes) — the server side of E2EE |
+| [Users](users.md) | Device-key sign-in (which registers), sessions, leaving and returning, erasure, User API |
 | [Members](members.md) | The roster and presence, Member API |
 | [Roles & permissions](roles-and-permissions.md) | The permission model, storage by name, built-in roles, who may change what, Role API |
 | [Channels](channels.md) | Channel types, `IChannelModule`, names, permissions, Channel API |
@@ -67,10 +67,10 @@ same formats is [E2EE](e2ee.md).
   [push gateway](push-gateway.md) instead.
 - **What's implemented:** accounts, sessions, roles/permissions, text channels and messages, end-to-end
   encrypted file attachments, voice channels (audio on a LiveKit sidecar, media end-to-end encrypted),
-  push events, notifications (unread state, mutes and phone pushes), and the full E2EE server side — identities, device linking, key backup and the MLS
+  push events, notifications (unread state, mutes and phone pushes), and the full E2EE server side — identities, the vault and pairing relay, and the MLS
   delivery service.
 - **End-to-end encryption:** working end to end. The server holds identity and device records, the
-  sealed key backup, group state and ciphertext, and never a private key or a plaintext message. The
+  sealed root and vault, group state and ciphertext, and never a private key or a plaintext message. The
   client drives each channel's MLS group through the delivery service, so text messages and call media
   are encrypted for real today — see [E2EE](e2ee.md) and
   [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption).

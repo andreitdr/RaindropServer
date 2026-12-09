@@ -40,7 +40,7 @@ status, say) replaces `IPresenceTracker` and nothing else changes.
 
 [`PresenceBroadcaster`](../RaindropServer/Members/PresenceBroadcaster.cs) is an `IEventStreamListener`
 and an `ISessionListener`. It runs when a member's first visible stream opens or last one closes or is hidden, and after
-every login, logout, password change or departure. Each time, it asks the `IPresenceTracker` for that
+every sign-in, logout or departure. Each time, it asks the `IPresenceTracker` for that
 member's presence and publishes `member.presence` (see [Events](events.md)). It asks the tracker rather
 than reading streams itself, so a server that swaps in a different idea of presence gets events that
 agree with its roster. The event carries the state, not a transition, so a second device opening its
@@ -125,8 +125,7 @@ Invites are how an invite-only server (`users.registration` `invite`) lets peopl
 
 [`IAdmissionPolicy`](../RaindropServer/Users/IAdmissionPolicy.cs) is the seam `UserService` asks before an
 account is created or brought back, with an `AdmissionRequest(UserId, Kind, InviteCode)` where `Kind` is
-`NewAccount` or `Returning`. It is asked by `RegisterAsync`, `RegisterForDeviceAsync`, `RejoinAsync`,
-`RejoinForDeviceAsync`, `LoginAsync` for a removed account, and `UserService.CheckReturningAsync`, which
+`NewAccount` or `Returning`. It is asked by `RegisterForDeviceAsync`, `RejoinForDeviceAsync` and `UserService.CheckReturningAsync`, which
 `DeviceAuthService.CompleteAsync` calls for a removed account before adding anything (so a removed member
 cannot even register a new device). The default, `Members/ModerationAdmission`:
 
@@ -136,7 +135,7 @@ cannot even register a new device). The default, `Members/ModerationAdmission`:
 3. An invite presented on an open server is still spent, so who joined with which stays whole.
 
 Members who left on their own, and removed members whose removal is over, return without a code.
-`GetServerInfo` tells clients which mode applies (`registration`), and `Register` and `CompleteAuth` carry
+`GetServerInfo` tells clients which mode applies (`registration`), and `CompleteAuth` carries
 `invite_code`.
 
 ## Member API

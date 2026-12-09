@@ -24,8 +24,8 @@ public sealed record PendingClaim(Guid UserId, string Username, DateTime IssuedA
 /// who has to be satisfied it really is them (in person, by a channel they trust), issues a claim
 /// code from the console; a device of the person's new identity redeems it in
 /// <see cref="DeviceAuthService.CompleteAsync"/> and takes the account over: same id, username,
-/// roles and authorship. Their old identity is reset as <see cref="DeviceService.ResetIdentityAsync"/>
-/// resets it, so members see the safety number change, and old encrypted history stays unreadable.
+/// roles and authorship. Their old identity is reset
+/// (<see cref="DeviceService.ResetIdentityForClaimAsync"/>), so members see the safety number change, and old encrypted history stays unreadable.
 /// </summary>
 /// <remarks>
 /// <para>

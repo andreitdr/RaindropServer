@@ -28,7 +28,6 @@ is how the Docker container is configured without editing the file.
   "users": {
     "dataRetentionDays": 730,
     "sessionIdleTimeoutHours": 12,
-    "minimumPasswordLength": 8,
     "recoveryWaitDays": 7
   },
 
@@ -114,11 +113,13 @@ See [Database modules](database-modules.md) for the driver architecture.
 
 See [Users](users.md) for the domain behavior these configure.
 
-- `dataRetentionDays` — how long a `left_preserved` account's username/password survive before
+- `dataRetentionDays` — how long a `left_preserved` account's username survives before
   `RetentionCleanupService` erases them; capped by `UserOptions.MaximumDataRetention` (two years).
 - `sessionIdleTimeoutHours` — how long an idle session stays valid; also what presence
   (see [Members](members.md)) is sharpened or dulled by.
-- `minimumPasswordLength` — enforced at registration and password change.
+- `minimumPasswordLength` — **obsolete.** Still accepted so an older `raindrop.json` loads, but it only
+  produces a startup warning ("no longer does anything"): members sign in with a device key and there
+  are no passwords. Remove it.
 - `recoveryWaitDays` — how long a device that recovered the identity with the recovery words, but has no
   authenticator or backup code, waits before it is let in (`E2eeOptions.RecoveryWait`; see
   [E2EE](e2ee.md#recovering-without-the-authenticator)). The account's devices are told and can cancel.
@@ -327,14 +328,14 @@ shares the allowance, and signing in again does not refill it); anonymous calls 
 
 - `enabled` — `false` switches off the per-account limits. The anonymous limit stays on.
 - `anonymousRequestsPerMinute` — the per-address limit shared by `BeginAuth`, `CompleteAuth`,
-  `RequestRecovery`, `GetSealedRoot`, `StartPairing`, `Register`, `Login`, `Rejoin`, `CheckUsername` and
-  `GetUserStatus`. `0` means unlimited and is a warning; a negative number is an error.
+  `RequestRecovery`, `GetSealedRoot`, `StartPairing`, `CheckUsername` and
+  `GetUserStatus`, counted per IPv4 address or per IPv6 /64. `0` means unlimited and is a warning; a negative number is an error.
 - `messages`, `uploads`, `changes`, `default` — a token bucket per account and class. `burst` is how
   many calls can go at once (at least 1); `perMinute` is the steady refill rate (`0` = unlimited, a
   negative number is an error, a very low one a warning). Either may be left out to keep its default.
   - `messages`: sending, deleting and reporting messages.
   - `uploads`: `CreateUpload` and `Upload`; a stream counts once, so a resume costs one call.
-  - `changes`: channel and role changes, `ChangeUsername`, `ChangePassword`, and the member-removal and
+  - `changes`: channel and role changes, `ChangeUsername`, and the member-removal and
     invite calls.
   - `default`: everything else signed in; `EventService.Connect` counts once per stream.
 
@@ -400,7 +401,7 @@ find, naming each problem by the setting path it lives at):
 |---|---|
 | `ServerConfig.Load` | the file itself: JSON that does not parse, settings this build does not have, values of the wrong kind, `RAINDROP_*` variables that are empty, malformed or misspelled |
 | `DatabaseOptions.Validate` | a driver that is installed, a connection string that parses |
-| `UserOptions.Validate` | session and retention windows, password length bounds that no password could satisfy |
+| `UserOptions.Validate` | session and retention windows |
 | `ChannelOptions.Validate` | message and history limits, and the pairs of them that contradict each other |
 | `RoleOptions.Validate` | an `everyone` role seeded with permissions that administer the server |
 | `VoiceOptions.Validate` | call size, join grace and reconcile interval |

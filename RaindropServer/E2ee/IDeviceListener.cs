@@ -25,11 +25,8 @@ public sealed class E2eeOptions
     /// <summary>How long a session-binding challenge may be answered.</summary>
     public TimeSpan ChallengeLifetime { get; set; } = TimeSpan.FromMinutes(2);
 
-    /// <summary>How long a device link waits for an existing device to approve it.</summary>
-    public TimeSpan DeviceLinkLifetime { get; set; } = TimeSpan.FromMinutes(5);
-
-    /// <summary>The largest sealed key backup accepted.</summary>
-    public int MaximumBackupBytes { get; set; } = 64 * 1024;
+    /// <summary>How long a pairing waits for one of the person's devices to approve it.</summary>
+    public TimeSpan PairingLifetime { get; set; } = TimeSpan.FromMinutes(5);
 
     /// <summary>The largest sealed identity vault accepted.</summary>
     public int MaximumVaultBytes { get; set; } = 256 * 1024;

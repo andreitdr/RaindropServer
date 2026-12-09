@@ -144,48 +144,6 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
         return response;
     }
 
-    [AllowAnonymous]
-    public override async Task<Proto.RegisterResponse> Register(Proto.RegisterRequest request, ServerCallContext context)
-    {
-        _throttle.Check(context.Caller());
-        var session = await _users.RegisterAsync(
-            new RegisterRequest(
-                Id(request.UserId, "user_id"), request.Username, request.Password,
-                request.HasInviteCode ? request.InviteCode : null),
-            context.CancellationToken);
-
-        return new Proto.RegisterResponse { Session = session.ToProto() };
-    }
-
-    [AllowAnonymous]
-    public override async Task<Proto.LoginResponse> Login(Proto.LoginRequest request, ServerCallContext context)
-    {
-        // A password guess is exactly what this limit is for.
-        _throttle.Check(context.Caller());
-        var session = await _users.LoginAsync(
-            new LoginRequest(
-                OptionalId(request.HasUserId, request.UserId, "user_id"),
-                request.HasUsername ? request.Username : null,
-                request.Password),
-            context.CancellationToken);
-
-        return new Proto.LoginResponse { Session = session.ToProto() };
-    }
-
-    [AllowAnonymous]
-    public override async Task<Proto.RejoinResponse> Rejoin(Proto.RejoinRequest request, ServerCallContext context)
-    {
-        _throttle.Check(context.Caller());
-        var session = await _users.RejoinAsync(
-            new RejoinRequest(
-                OptionalId(request.HasUserId, request.UserId, "user_id"),
-                request.HasUsername ? request.Username : null,
-                request.Password),
-            context.CancellationToken);
-
-        return new Proto.RejoinResponse { Session = session.ToProto() };
-    }
-
     public override async Task<Proto.LogoutResponse> Logout(Proto.LogoutRequest request, ServerCallContext context)
     {
         var result = await _users.LogoutAsync(context.Session(), context.CancellationToken);
@@ -198,15 +156,6 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
     public override async Task<Proto.LookupUserResponse> LookupUser(
         Proto.LookupUserRequest request, ServerCallContext context) =>
         new() { User = (await _users.LookupAsync(Id(request.UserId, "user_id"), context.CancellationToken)).ToProto() };
-
-    public override async Task<Proto.ChangePasswordResponse> ChangePassword(
-        Proto.ChangePasswordRequest request, ServerCallContext context)
-    {
-        var session = await _users.ChangePasswordAsync(context.Session(),
-            new ChangePasswordRequest(request.CurrentPassword, request.NewPassword), context.CancellationToken);
-
-        return new Proto.ChangePasswordResponse { Session = session.ToProto() };
-    }
 
     public override async Task<Proto.ChangeUsernameResponse> ChangeUsername(
         Proto.ChangeUsernameRequest request, ServerCallContext context)
@@ -221,7 +170,7 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
         Proto.LeaveServerRequest request, ServerCallContext context)
     {
         var result = await _users.LeaveAsync(context.Session(),
-            new LeaveRequest(request.Password, request.PreserveData), context.CancellationToken);
+            new LeaveRequest(request.PreserveData), context.CancellationToken);
 
         var response = new Proto.LeaveServerResponse { State = UserState(result.State), Message = result.Message };
         if (result.DataExpiresAtUtc is { } expires)

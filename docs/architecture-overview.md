@@ -7,7 +7,7 @@ RaindropServer is a `.sln` of eleven projects, all targeting `net10.0`, built ne
 
 | Project | Role |
 |---|---|
-| [`RaindropServer/`](../RaindropServer/) | The library. Hosts an ASP.NET Core app on a background thread, and owns the domain layer: users, sessions, password hashing, the member roster and presence, roles and permissions, channels and their messages, events, and the database abstraction. **It knows no transport**: no gRPC, no protobuf, and no package for either. |
+| [`RaindropServer/`](../RaindropServer/) | The library. Hosts an ASP.NET Core app on a background thread, and owns the domain layer: users, sessions, the member roster and presence, roles and permissions, channels and their messages, events, and the database abstraction. **It knows no transport**: no gRPC, no protobuf, and no package for either. |
 | [`RaindropServer.Grpc/`](../RaindropServer.Grpc/) | The transport. Compiles `../RaindropProto/raindrop/v1/*.proto`, implements every `raindrop.v1` service as a thin layer over the library, and holds the interceptor (sessions, error statuses) and the event stream. See [gRPC services](grpc-services.md). |
 | [`RaindropServer.Data.Sqlite/`](../RaindropServer.Data.Sqlite/) | Database module: SQLite driver. |
 | [`RaindropServer.Data.Postgres/`](../RaindropServer.Data.Postgres/) | Database module: PostgreSQL driver. |
@@ -50,14 +50,14 @@ RaindropServer/
                                     VoiceSignalRoutes: the relay route)
   Configuration/                  — IStartupCheck, the configuration report, option names
   Data/                           — IDatabaseDriver contract, registry, Relational* store family
-  E2ee/                           — devices, certificates, the link relay, the MLS delivery service
+  E2ee/                           — devices, certificates, the pairing relay, the MLS delivery service
   Events/                         — IEventPublisher, the connection registry, IEventEncoder,
                                     IServerEventHandler (push); no transport
   Members/                        — the roster and presence (online while a visible event stream is open)
   Notifications/                  — read markers, mutes, push targets, the push dispatcher and gateway client
   Roles/                          — permissions and role management
-  Security/                       — TLS certificates, the server identity key, Ed25519 signatures, file permissions
-  Users/                          — accounts, sessions, password hashing, retention cleanup
+  Security/                       — TLS certificates, the server identity key, Ed25519 signatures, file permissions, the caller address
+  Users/                          — accounts, sessions, erasure listeners, retention cleanup
 ```
 
 `RaindropServer.Grpc/` is laid out as `Services/` (one class per `raindrop.v1` service), `Mapping/`

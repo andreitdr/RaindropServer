@@ -106,6 +106,12 @@ is claimed only while nobody holds it, so the second member to register is an or
 be turned off with `RoleOptions.FirstMemberBecomesOwner = false` for a server whose owner is granted
 the role from the console instead (see [Configuration](configuration.md#the-owner-console)).
 
+An erased account does not keep its roles. When its id registers again,
+[`ErasedAccountRoles`](../RaindropServer/Roles/ErasedAccountRoles.cs), an `IAdmissionPolicy` registered
+ahead of the moderation one, takes away whatever it still held (`RoleService.ClearForNewAccountAsync`),
+so they cannot pass to the new account. If that account was the only owner, the registration is refused
+with `last_owner` until the owner role is given to another member from the console.
+
 ## Who may change what
 
 Every write goes through `RoleService`, and two rules do the work:
@@ -123,7 +129,7 @@ put a server with no owner right again. Ownership is transferred by granting the
 first (then, optionally, revoking it from the original owner). The same rule stops the only owner
 *erasing* their account when they leave: [`OwnerLeaveGuard`](../RaindropServer/Roles/OwnerLeaveGuard.cs),
 an `ILeaveGuard`, refuses it with `last_owner`. Leaving with the data preserved is allowed, since the
-owner can rejoin, by UUID or by username, and keeps the role.
+owner can rejoin by signing in again, and keeps the role.
 
 ## Permission rollouts
 

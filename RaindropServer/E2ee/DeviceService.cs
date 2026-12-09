@@ -9,8 +9,7 @@ namespace RaindropServer.E2ee;
 
 /// <summary>
 /// Every rule about end-to-end encryption identities on this server: which identity key a user has,
-/// which devices belong to them, which session runs on which device, the sealed key backup, and the
-/// relay for linking a new device.
+/// which devices belong to them, and which session runs on which device.
 /// </summary>
 /// <remarks>
 /// The server holds public keys and opaque blobs only; it can never sign as a user or read what they
@@ -18,10 +17,9 @@ namespace RaindropServer.E2ee;
 /// <list type="bullet">
 /// <item>A device is accepted only with a certificate its user's identity key signed. The first
 /// device a user registers establishes that key.</item>
-/// <item>A password opens a session; only a device's key <em>binds</em> one (see
-/// <see cref="BindSessionAsync"/>). Revoking devices and replacing the backup need a bound session,
-/// so somebody holding only the password cannot remove the real owner's devices or destroy their
-/// backup.</item>
+/// <item>A session is opened by a device signing in (<see cref="DeviceAuthService"/>), bound to it
+/// from the start. What changes the account's devices still checks that it is bound, as defence in
+/// depth, and a device is only ever added by signing in, where the authenticator is asked for.</item>
 /// <item>Clients check every certificate and identity key themselves against what they pinned; the
 /// server's checks are defence in depth, not the guarantee.</item>
 /// </list>
@@ -30,15 +28,10 @@ public sealed class DeviceService
 {
     private static readonly byte[] BindingContext = "raindrop/session-binding/v1\n"u8.ToArray();
     private const int NonceBytes = 32;
-    private const int MaximumOfferBytes = 4 * 1024;
-    private const int MaximumApprovalBytes = 8 * 1024;
 
     private readonly IDeviceStore _devices;
-    private readonly IKeyBackupStore _backups;
     private readonly IUserStore _users;
-    private readonly IPasswordHasher _hasher;
     private readonly ISessionStore _sessions;
-    private readonly IDeviceLinkRelay _links;
     private readonly IEventPublisher _events;
     private readonly IReadOnlyList<IDeviceListener> _deviceListeners;
     private readonly IReadOnlyList<ISessionListener> _sessionListeners;
@@ -51,11 +44,8 @@ public sealed class DeviceService
 
     public DeviceService(
         IDeviceStore devices,
-        IKeyBackupStore backups,
         IUserStore users,
-        IPasswordHasher hasher,
         ISessionStore sessions,
-        IDeviceLinkRelay links,
         IEventPublisher events,
         E2eeOptions options,
         IEnumerable<IDeviceListener>? deviceListeners = null,
@@ -63,11 +53,8 @@ public sealed class DeviceService
         TimeProvider? time = null)
     {
         _devices = devices;
-        _backups = backups;
         _users = users;
-        _hasher = hasher;
         _sessions = sessions;
-        _links = links;
         _events = events;
         _options = options;
         _deviceListeners = deviceListeners?.ToList() ?? [];
@@ -80,14 +67,20 @@ public sealed class DeviceService
     // ── Devices ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// Registers one of the caller's devices. The certificate must be about the caller and signed by
-    /// their identity key. When they have none yet, this, their first device, establishes it.
-    /// Registering the same certificate again is a no-op.
+    /// Confirms the device the session is bound to, from its certificate: a no-op that clients make on
+    /// connecting, because it answers <c>device_exists</c> for a device that was revoked. It adds no
+    /// device. A device new to the account comes in by signing in (<see cref="DeviceAuthService"/>), the
+    /// one place the authenticator is asked for, so a session cannot be used to add one without it.
     /// </summary>
     public async Task<DeviceSummary> RegisterDeviceAsync(
         UserSession session, RegisterDeviceRequest request, CancellationToken cancellationToken)
     {
         await RequireActiveAsync(session, cancellationToken);
+        RequireBound(session);
+        if (DeviceCertificate.Parse(request.Certificate).DeviceId != session.DeviceId)
+            throw ApiException.Forbidden("certificate_mismatch",
+                "That certificate is for another device. A new device is added by signing in with it.");
+
         return ToSummary(await RegisterCertificateAsync(session.UserId, request.Certificate, cancellationToken));
     }
 
@@ -117,8 +110,8 @@ public sealed class DeviceService
 
         if (identity is null || !CryptographicOperations.FixedTimeEquals(identity.IdentityKey, certificate.UserIdentityKey))
             throw ApiException.Conflict("identity_mismatch",
-                "That certificate was signed by a different identity key than this account's. Link this device " +
-                "from one you already have, restore your key backup, or reset your identity.");
+                "That certificate was signed by a different identity key than this account's. Sign in with " +
+                "the identity this account belongs to.");
 
         if (await _devices.FindDeviceAsync(userId, certificate.DeviceId, cancellationToken) is { } existing)
         {
@@ -194,34 +187,9 @@ public sealed class DeviceService
     }
 
     /// <summary>
-    /// Replaces the caller's identity: forgets their identity key and backup and revokes every device,
-    /// so the next device they register establishes a new key. This is the way back for somebody who
-    /// lost every device <em>and</em> their recovery key. It needs the password, and everyone sharing a
-    /// channel with them is told, because their safety number changes.
-    /// </summary>
-    public async Task<MessageResponse> ResetIdentityAsync(
-        UserSession session, ResetIdentityRequest request, CancellationToken cancellationToken)
-    {
-        var user = await RequireActiveAsync(session, cancellationToken);
-        // An account made by a device has no password: a session bound to one of its devices is the
-        // proof instead. (Its identity is derived from the owner's root, so the device that registers
-        // next re-establishes the same key — a reset there clears devices rather than changing who the
-        // account is.)
-        if (user.PasswordHash is null)
-            RequireBound(session);
-        else if (!_hasher.Verify(request.Password ?? string.Empty, user.PasswordHash))
-            throw ApiException.Unauthorized("invalid_credentials", "The password is incorrect.");
-
-        await EraseAsync(session.UserId, cancellationToken);
-        await _events.PublishAsync(E2eeEventTypes.IdentityReset, new IdentityResetEvent(session.UserId));
-
-        return new MessageResponse("Your encryption identity was reset. Register this device to set up a new one.");
-    }
-
-    /// <summary>
     /// Resets <paramref name="userId"/>'s identity for a new one taking the account over with a claim
-    /// code from the server's owner (<see cref="AccountClaimService"/>): the same as
-    /// <see cref="ResetIdentityAsync"/>, which the account's holder cannot call, having lost every device.
+    /// code from the server's owner (<see cref="AccountClaimService"/>): every device is revoked and the
+    /// identity key forgotten, so the new identity's certificate establishes its own, and every member is told.
     /// </summary>
     public async Task ResetIdentityForClaimAsync(Guid userId, CancellationToken cancellationToken)
     {
@@ -230,17 +198,20 @@ public sealed class DeviceService
     }
 
     /// <summary>
-    /// Forgets everything end-to-end encryption held for a user: identity key, backup, devices and the
-    /// sessions bound to them. Used by an identity reset and when an account is erased.
+    /// Forgets what end-to-end encryption held for a user: their devices and the sessions bound to them,
+    /// and — unless <paramref name="keepIdentityKey"/> — their identity key. Used when an account is claimed
+    /// by a new identity, and when one is erased, which keeps the key: an erased account's id may only come
+    /// back with the identity it belonged to (<see cref="DeviceAuthService.CompleteAsync"/>), never with
+    /// somebody else's.
     /// </summary>
-    public async Task EraseAsync(Guid userId, CancellationToken cancellationToken)
+    public async Task EraseAsync(Guid userId, CancellationToken cancellationToken, bool keepIdentityKey = false)
     {
         var devices = await _devices.ListDevicesAsync([userId], includeRevoked: false, cancellationToken);
         var now = UtcNow;
 
         await _devices.RevokeAllDevicesAsync(userId, now, cancellationToken);
-        await _devices.DeleteIdentityAsync(userId, cancellationToken);
-        await _backups.DeleteAsync(userId, cancellationToken);
+        if (!keepIdentityKey)
+            await _devices.DeleteIdentityAsync(userId, cancellationToken);
 
         foreach (var device in devices)
             await AfterRevokedAsync(device with { RevokedAtUtc = now }, cancellationToken);
@@ -314,85 +285,6 @@ public sealed class DeviceService
         return new MessageResponse("This session is bound to the device.");
     }
 
-    // ── Key backup ───────────────────────────────────────────────────────────
-
-    /// <summary>Stores the caller's sealed key backup. Needs a bound session.</summary>
-    public async Task<KeyBackupResponse> PutBackupAsync(
-        UserSession session, PutKeyBackupRequest request, CancellationToken cancellationToken)
-    {
-        await RequireActiveAsync(session, cancellationToken);
-        RequireBound(session);
-
-        if (request.Blob is null || request.Blob.Length == 0)
-            throw ApiException.BadRequest("invalid_backup", "A backup is required.");
-        if (request.Blob.Length > _options.MaximumBackupBytes)
-            throw ApiException.BadRequest("invalid_backup", $"A backup may be at most {_options.MaximumBackupBytes} bytes.");
-
-        var record = new KeyBackupRecord(session.UserId, request.Blob, UtcNow);
-        await _backups.PutAsync(record, cancellationToken);
-        return new KeyBackupResponse(record.Blob, record.UpdatedAtUtc);
-    }
-
-    /// <summary>
-    /// The caller's sealed backup. A password session is enough, because a device restoring from the
-    /// backup has no key to bind with yet, and the backup is useless without the recovery key.
-    /// </summary>
-    public async Task<KeyBackupResponse> GetBackupAsync(UserSession session, CancellationToken cancellationToken)
-    {
-        await RequireActiveAsync(session, cancellationToken);
-        var backup = await _backups.FindAsync(session.UserId, cancellationToken);
-        return new KeyBackupResponse(backup?.Blob, backup?.UpdatedAtUtc);
-    }
-
-    // ── Linking a new device ─────────────────────────────────────────────────
-
-    /// <summary>A new device (a password session) opens a link for one of its user's devices to approve.</summary>
-    public async Task<StartDeviceLinkResponse> StartLinkAsync(
-        UserSession session, StartDeviceLinkRequest request, CancellationToken cancellationToken)
-    {
-        await RequireActiveAsync(session, cancellationToken);
-        if (request.Offer is not { Length: > 0 and <= MaximumOfferBytes })
-            throw ApiException.BadRequest("invalid_link", $"A link offer is 1 to {MaximumOfferBytes} bytes.");
-
-        var (linkId, expires) = _links.Start(session.UserId, session.Token, request.Offer);
-        return new StartDeviceLinkResponse(linkId, expires);
-    }
-
-    /// <summary>An existing device (a bound session) fetches the offer to check it against the link code.</summary>
-    public async Task<DeviceLinkOfferResponse> GetLinkOfferAsync(
-        UserSession session, DeviceLinkRequest request, CancellationToken cancellationToken)
-    {
-        await RequireActiveAsync(session, cancellationToken);
-        RequireBound(session);
-
-        return _links.GetOffer(session.UserId, request.LinkId) is { } offer
-            ? new DeviceLinkOfferResponse(offer)
-            : throw ApiException.NotFound("link_not_found", "No open link has that code. It may have expired.");
-    }
-
-    /// <summary>An existing device (a bound session) answers the link with an approval encrypted to the new device.</summary>
-    public async Task<MessageResponse> ApproveLinkAsync(
-        UserSession session, ApproveDeviceLinkRequest request, CancellationToken cancellationToken)
-    {
-        await RequireActiveAsync(session, cancellationToken);
-        RequireBound(session);
-
-        if (request.Approval is not { Length: > 0 and <= MaximumApprovalBytes })
-            throw ApiException.BadRequest("invalid_link", $"A link approval is 1 to {MaximumApprovalBytes} bytes.");
-
-        return _links.Approve(session.UserId, request.LinkId, request.Approval)
-            ? new MessageResponse("The new device can finish linking now.")
-            : throw ApiException.NotFound("link_not_found", "No open link has that code. It may have expired.");
-    }
-
-    /// <summary>The new device collects the approval, once. Null until an existing device approves.</summary>
-    public async Task<DeviceLinkApprovalResponse> TakeLinkApprovalAsync(
-        UserSession session, DeviceLinkRequest request, CancellationToken cancellationToken)
-    {
-        await RequireActiveAsync(session, cancellationToken);
-        return new DeviceLinkApprovalResponse(_links.TakeApproval(session.Token, request.LinkId));
-    }
-
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     private static void RequireBound(UserSession session)
@@ -429,27 +321,17 @@ public sealed class DeviceService
         new(device.DeviceId, device.Certificate, device.CreatedAtUtc);
 }
 
-/// <summary>Erases a member's end-to-end encryption records when their account is erased.</summary>
-internal sealed class ErasedMemberCleanup : IServerEventHandler<MemberEvent>
+/// <summary>
+/// Revokes an erased member's devices and drops what was kept for them. Their public identity key stays,
+/// so their id can come back only with their own identity. A member who left but preserved their data
+/// keeps everything for a possible return.
+/// </summary>
+internal sealed class ErasedMemberCleanup : IErasureListener
 {
     private readonly DeviceService _devices;
-    private readonly IUserStore _users;
 
-    public ErasedMemberCleanup(DeviceService devices, IUserStore users)
-    {
-        _devices = devices;
-        _users = users;
-    }
+    public ErasedMemberCleanup(DeviceService devices) => _devices = devices;
 
-    public async Task HandleAsync(ServerEvent<MemberEvent> serverEvent, CancellationToken cancellationToken)
-    {
-        if (serverEvent.Type != ServerEventTypes.MemberLeft)
-            return;
-
-        // A member who left but preserved their data keeps their keys for a possible return; one whose
-        // account was erased has nothing left for them to protect.
-        var user = await _users.FindByIdAsync(serverEvent.Data.UserId, cancellationToken);
-        if (user is null || user.Status == UserStatus.Erased)
-            await _devices.EraseAsync(serverEvent.Data.UserId, cancellationToken);
-    }
+    public Task OnErasedAsync(Guid userId, CancellationToken cancellationToken) =>
+        _devices.EraseAsync(userId, cancellationToken, keepIdentityKey: true);
 }

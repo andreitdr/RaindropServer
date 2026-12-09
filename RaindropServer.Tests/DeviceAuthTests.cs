@@ -151,9 +151,8 @@ public class DeviceAuthTests
             driver.CreateIdentityVaultStore(options), driver.CreateAuthenticatorStore(options),
             driver.CreateRecoveryStore(options), users, new InMemoryPairingRelay(e2ee, clock), events, e2ee, clock);
         var devices = new DeviceService(
-            deviceStore, driver.CreateKeyBackupStore(options), users, new Pbkdf2PasswordHasher(1_000), sessions,
-            new InMemoryDeviceLinkRelay(e2ee), events, e2ee, deviceListeners: [security]);
-        var accounts = new UserService(users, new Pbkdf2PasswordHasher(1_000), sessions, userOptions, events,
+            deviceStore, users, sessions, events, e2ee, deviceListeners: [security]);
+        var accounts = new UserService(users, sessions, userOptions, events,
             admission: admission is null ? null : [admission]);
         var identity = new ServerIdentity(ServerIdentity.CurrentProtocolVersion, null, ServerKey);
         var claims = new AccountClaimService(users, e2ee, clock);
@@ -182,7 +181,6 @@ public class DeviceAuthTests
 
         var account = await setup.Users.FindByIdAsync(phone.Owner.UserId, default);
         Assert.Equal(UserStatus.Active, account!.Status);
-        Assert.Null(account.PasswordHash);
     }
 
     [Fact]
@@ -316,7 +314,7 @@ public class DeviceAuthTests
     }
 
     [Fact]
-    public async Task A_password_account_that_never_had_a_device_cannot_be_claimed_by_a_certificate()
+    public async Task An_account_that_never_had_a_device_cannot_be_claimed_by_a_certificate()
     {
         var setup = await CreateAsync();
         var attacker = new TestIdentity();
@@ -363,18 +361,18 @@ public class DeviceAuthTests
     }
 
     [Fact]
-    public async Task A_passwordless_account_leaves_from_a_bound_session_and_only_from_one()
+    public async Task An_account_leaves_from_a_bound_session_and_only_from_one()
     {
         var setup = await CreateAsync();
         var person = new TestIdentity();
         var phone = setup.Live(await setup.SignInAsync(person.NewDevice(), Name()));
         var accounts = new UserService(
-            setup.Users, new Pbkdf2PasswordHasher(1_000), setup.Sessions, new UserOptions(), new RecordingPublisher());
+            setup.Users, setup.Sessions, new UserOptions(), new RecordingPublisher());
 
         Assert.Equal("device_required", await RefusalAsync(() =>
-            accounts.LeaveAsync(Sessions.For(person.UserId), new LeaveRequest("", false), default)));
+            accounts.LeaveAsync(Sessions.For(person.UserId), new LeaveRequest(false), default)));
 
-        await accounts.LeaveAsync(phone, new LeaveRequest("", true), default);
+        await accounts.LeaveAsync(phone, new LeaveRequest(true), default);
         Assert.Equal(UserStatus.LeftDataPreserved, (await setup.Users.FindByIdAsync(person.UserId, default))!.Status);
     }
 

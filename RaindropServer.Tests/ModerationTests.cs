@@ -57,8 +57,8 @@ public class ModerationTests
         return setup.Members.RemoveMemberAsync(request, GrpcServer.As(token)).ResponseAsync;
     }
 
-    private static Task<Proto.RejoinResponse> Rejoin(Setup setup, string userId) =>
-        setup.Users.RejoinAsync(new Proto.RejoinRequest { UserId = userId, Password = GrpcServer.Password }).ResponseAsync;
+    /// <summary>A member who left, or was removed, signing in again from their device: how they come back.</summary>
+    private static Task<Proto.Session> Rejoin(Setup setup, string userId) => setup.Server.SignInAgainAsync(userId);
 
     private static async Task<IReadOnlyList<string>> RosterAsync(Setup setup) =>
         (await setup.Members.ListMembersAsync(new Proto.ListMembersRequest(), GrpcServer.As(setup.OwnerToken)))
@@ -149,17 +149,13 @@ public class ModerationTests
         await using var setup = await StartAsync();
         var (token, userId) = await setup.Server.RegisterAsync();
         await setup.Users.LeaveServerAsync(
-            new Proto.LeaveServerRequest { PreserveData = false, Password = GrpcServer.Password }, GrpcServer.As(token));
+            new Proto.LeaveServerRequest { PreserveData = false }, GrpcServer.As(token));
 
         // Somebody who has already left can still be banned, so that they stay out.
         await Ban(setup, setup.OwnerToken, userId);
 
-        var again = await Refused(async () => await setup.Users.RegisterAsync(new Proto.RegisterRequest
-        {
-            UserId = userId,
-            Username = $"u{Guid.NewGuid():N}"[..16],
-            Password = GrpcServer.Password
-        }));
+        var again = await Refused(() => setup.Server.SignInAsync(
+            setup.Server.DeviceOf(userId), username: $"u{Guid.NewGuid():N}"[..16]));
         Assert.Equal("banned", ReasonOf(again));
     }
 
@@ -252,12 +248,12 @@ public class ModerationTests
         Assert.Equal("invite_invalid", ReasonOf(await Refused(() => setup.Server.RegisterAsync(inviteCode: expiring.Code))));
 
         await setup.Users.LeaveServerAsync(
-            new Proto.LeaveServerRequest { PreserveData = true, Password = GrpcServer.Password }, GrpcServer.As(token));
+            new Proto.LeaveServerRequest { PreserveData = true }, GrpcServer.As(token));
         var back = await Rejoin(setup, userId);
 
         // Inviting is a permission of its own.
         Assert.Equal("missing_permission", ReasonOf(await Refused(async () =>
-            await members.CreateInviteAsync(new Proto.CreateInviteRequest(), GrpcServer.As(back.Session.Token)))));
+            await members.CreateInviteAsync(new Proto.CreateInviteRequest(), GrpcServer.As(back.Token)))));
     }
 
     private static async Task<Setup> StartWithInvitesAsync()

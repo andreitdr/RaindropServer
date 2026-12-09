@@ -66,10 +66,6 @@ public interface IDatabaseDriver
     IDeviceStore CreateDeviceStore(DatabaseOptions options) =>
         throw new NotSupportedException($"The '{Name}' database driver does not support end-to-end encryption devices.");
 
-    /// <summary>Creates the persistence for users' sealed key backups. Same default as <see cref="CreateDeviceStore"/>.</summary>
-    IKeyBackupStore CreateKeyBackupStore(DatabaseOptions options) =>
-        throw new NotSupportedException($"The '{Name}' database driver does not support key backups.");
-
     /// <summary>Creates the persistence for identity vaults. Same default as <see cref="CreateDeviceStore"/>.</summary>
     IIdentityVaultStore CreateIdentityVaultStore(DatabaseOptions options) =>
         throw new NotSupportedException($"The '{Name}' database driver does not support identity vaults.");

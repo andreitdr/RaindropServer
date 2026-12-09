@@ -102,10 +102,6 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
         new RelationalDeviceStore(this, options.ConnectionString);
 
     /// <inheritdoc />
-    public IKeyBackupStore CreateKeyBackupStore(DatabaseOptions options) =>
-        new RelationalKeyBackupStore(this, options.ConnectionString);
-
-    /// <inheritdoc />
     public IIdentityVaultStore CreateIdentityVaultStore(DatabaseOptions options) =>
         new RelationalIdentityVaultStore(this, options.ConnectionString);
 

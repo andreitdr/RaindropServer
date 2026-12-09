@@ -31,7 +31,7 @@ public sealed record RequestRecoveryRequest(
     Guid UserId, Guid DeviceId, byte[] Nonce, byte[] Signature, byte[]? Certificate);
 
 /// <summary>
-/// Signing in without a password. An account belongs to whoever holds a device key that the account's
+/// Signing in. There are no passwords: an account belongs to whoever holds a device key that the account's
 /// identity key has certified, so a session is opened by a device signing a one-time challenge, and
 /// is bound to that device from the start.
 /// </summary>
@@ -162,6 +162,13 @@ public sealed class DeviceAuthService
         if (user is null || user.Status == UserStatus.Erased)
         {
             if (proof.Registered)
+                throw Refused();
+
+            // An erased account's id comes back only with the identity that held it: its identity key is
+            // kept for exactly this. Anybody else's certificate made out to that id is refused before an
+            // account is written, so its authorship and anything left of it cannot be taken over.
+            if (await _devices.FindIdentityAsync(request.UserId, cancellationToken) is { } kept
+                && !CryptographicOperations.FixedTimeEquals(kept.IdentityKey, proof.Presented!.UserIdentityKey))
                 throw Refused();
 
             user = await _accounts.RegisterForDeviceAsync(
@@ -297,9 +304,9 @@ public sealed class DeviceAuthService
     private async Task RequireAccountIdentityAsync(
         UserRecord user, DeviceCertificate presented, CancellationToken cancellationToken)
     {
-        // An account with no identity key was made with a password and has never had a device.
-        // Letting a certificate establish its identity here would hand the account to whoever asked
-        // first.
+        // An account with no identity key has never had a device (one made with a password, by an
+        // older build). Letting a certificate establish its identity here would hand the account to
+        // whoever asked first; its owner gets it back with a claim code.
         var identity = await _devices.FindIdentityAsync(user.UserId, cancellationToken);
         if (identity is null)
             throw Refused();

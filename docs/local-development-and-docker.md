@@ -42,11 +42,11 @@ self-signed certificate by default (see [Transport security](transport-security.
 grpcurl -insecure -import-path ../RaindropProto -proto raindrop/v1/server.proto localhost:5001 raindrop.v1.ServerService/GetServerInfo
 ```
 
-```bash
-grpcurl -insecure -import-path ../RaindropProto -proto raindrop/v1/users.proto -d '{"user_id":"<uuid>","username":"alice","password":"correct horse"}' localhost:5001 raindrop.v1.UserService/Register
-```
+Signing in needs a device key (`BeginAuth`, then `CompleteAuth` with a signature and certificate), so
+grpcurl cannot do it by hand; sign in with the client, or with a test helper such as
+`GrpcServer.SignInAsync` in `RaindropServer.Tests`. There are no passwords.
 
-Authenticated calls carry the token returned by registering or logging in:
+Authenticated calls carry the token the sign-in returned:
 
 ```bash
 grpcurl -insecure -import-path ../RaindropProto -proto raindrop/v1/members.proto -H "authorization: Bearer <token>" localhost:5001 raindrop.v1.MemberService/ListMembers

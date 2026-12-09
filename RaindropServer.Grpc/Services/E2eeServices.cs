@@ -156,14 +156,6 @@ public sealed class DeviceGrpcService : Proto.DeviceService.DeviceServiceBase
                 new RevokeDeviceRequest(Id(request.DeviceId, "device_id")), context.CancellationToken)).Message
         };
 
-    public override async Task<Proto.ResetIdentityResponse> ResetIdentity(
-        Proto.ResetIdentityRequest request, ServerCallContext context) =>
-        new()
-        {
-            Message = (await _devices.ResetIdentityAsync(context.Session(),
-                new ResetIdentityRequest(request.Password), context.CancellationToken)).Message
-        };
-
     public override async Task<Proto.CreateSessionChallengeResponse> CreateSessionChallenge(
         Proto.CreateSessionChallengeRequest request, ServerCallContext context)
     {
@@ -178,72 +170,6 @@ public sealed class DeviceGrpcService : Proto.DeviceService.DeviceServiceBase
                 new BindSessionRequest(Id(request.DeviceId, "device_id"), request.Signature.ToByteArray()),
                 context.CancellationToken)).Message
         };
-
-    public override async Task<Proto.GetKeyBackupResponse> GetKeyBackup(Proto.GetKeyBackupRequest request, ServerCallContext context)
-    {
-        var backup = await _devices.GetBackupAsync(context.Session(), context.CancellationToken);
-
-        var response = new Proto.GetKeyBackupResponse();
-        if (backup.Blob is { } blob)
-            response.Blob = Bytes(blob);
-        if (backup.UpdatedAtUtc is { } updated)
-            response.UpdatedAt = Time(updated);
-
-        return response;
-    }
-
-    public override async Task<Proto.PutKeyBackupResponse> PutKeyBackup(Proto.PutKeyBackupRequest request, ServerCallContext context)
-    {
-        var backup = await _devices.PutBackupAsync(context.Session(),
-            new PutKeyBackupRequest(request.Blob.ToByteArray()), context.CancellationToken);
-
-        var response = new Proto.PutKeyBackupResponse();
-        if (backup.Blob is { } blob)
-            response.Blob = Bytes(blob);
-        if (backup.UpdatedAtUtc is { } updated)
-            response.UpdatedAt = Time(updated);
-
-        return response;
-    }
-
-    public override async Task<Proto.StartDeviceLinkResponse> StartDeviceLink(
-        Proto.StartDeviceLinkRequest request, ServerCallContext context)
-    {
-        var link = await _devices.StartLinkAsync(context.Session(),
-            new StartDeviceLinkRequest(request.Offer.ToByteArray()), context.CancellationToken);
-
-        return new Proto.StartDeviceLinkResponse { LinkId = link.LinkId, ExpiresAt = Time(link.ExpiresAtUtc) };
-    }
-
-    public override async Task<Proto.GetDeviceLinkOfferResponse> GetDeviceLinkOffer(
-        Proto.GetDeviceLinkOfferRequest request, ServerCallContext context) =>
-        new()
-        {
-            Offer = Bytes((await _devices.GetLinkOfferAsync(context.Session(),
-                new DeviceLinkRequest(request.LinkId), context.CancellationToken)).Offer)
-        };
-
-    public override async Task<Proto.ApproveDeviceLinkResponse> ApproveDeviceLink(
-        Proto.ApproveDeviceLinkRequest request, ServerCallContext context) =>
-        new()
-        {
-            Message = (await _devices.ApproveLinkAsync(context.Session(),
-                new ApproveDeviceLinkRequest(request.LinkId, request.Approval.ToByteArray()),
-                context.CancellationToken)).Message
-        };
-
-    public override async Task<Proto.TakeDeviceLinkApprovalResponse> TakeDeviceLinkApproval(
-        Proto.TakeDeviceLinkApprovalRequest request, ServerCallContext context)
-    {
-        var approval = await _devices.TakeLinkApprovalAsync(context.Session(),
-            new DeviceLinkRequest(request.LinkId), context.CancellationToken);
-
-        var response = new Proto.TakeDeviceLinkApprovalResponse();
-        if (approval.Approval is { } bytes)
-            response.Approval = Bytes(bytes);
-
-        return response;
-    }
 }
 
 /// <summary>The MLS delivery service; every rule is <see cref="MlsDeliveryService"/>'s.</summary>

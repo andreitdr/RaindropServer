@@ -27,12 +27,6 @@ public sealed record DeviceRecord(
     public bool IsActive => RevokedAtUtc is null;
 }
 
-/// <summary>
-/// A user's sealed key backup. Only their recovery key or passphrase opens it; the server
-/// stores it without being able to read it.
-/// </summary>
-public sealed record KeyBackupRecord(Guid UserId, byte[] Blob, DateTime UpdatedAtUtc);
-
 /// <summary>Persistence for identity keys and devices.</summary>
 public interface IDeviceStore
 {
@@ -50,8 +44,8 @@ public interface IDeviceStore
     Task ReplaceIdentityAsync(UserIdentityRecord identity, CancellationToken cancellationToken);
 
     /// <summary>
-    /// Forgets a user's identity key (an identity reset, or erasing a user who left), so the next
-    /// device they register establishes a new one.
+    /// Forgets a user's identity key (an account claimed by a new identity), so the next device
+    /// registered establishes a new one.
     /// </summary>
     Task DeleteIdentityAsync(Guid userId, CancellationToken cancellationToken);
 
@@ -69,15 +63,4 @@ public interface IDeviceStore
 
     /// <summary>Revokes every active device of a user, returning how many there were.</summary>
     Task<int> RevokeAllDevicesAsync(Guid userId, DateTime revokedAtUtc, CancellationToken cancellationToken);
-}
-
-/// <summary>Persistence for sealed key backups: at most one per user.</summary>
-public interface IKeyBackupStore
-{
-    Task<KeyBackupRecord?> FindAsync(Guid userId, CancellationToken cancellationToken);
-
-    /// <summary>Stores the user's backup, replacing any earlier one.</summary>
-    Task PutAsync(KeyBackupRecord backup, CancellationToken cancellationToken);
-
-    Task DeleteAsync(Guid userId, CancellationToken cancellationToken);
 }

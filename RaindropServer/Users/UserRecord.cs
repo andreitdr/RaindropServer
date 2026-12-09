@@ -16,9 +16,6 @@ public sealed record UserRecord
     /// <summary>The lower-cased username that the uniqueness constraint is applied to. Null once erased.</summary>
     public string? UsernameNormalized { get; init; }
 
-    /// <summary>The encoded password hash (see <see cref="Pbkdf2PasswordHasher"/>). Null once erased.</summary>
-    public string? PasswordHash { get; init; }
-
     /// <summary>Where this user sits in the membership lifecycle.</summary>
     public required UserStatus Status { get; init; }
 
@@ -50,7 +47,6 @@ public static class UserRecordExtensions
     {
         Username = null,
         UsernameNormalized = null,
-        PasswordHash = null,
         Status = UserStatus.Erased,
         LastLoginAtUtc = null,
         LeftAtUtc = user.LeftAtUtc ?? utcNow,

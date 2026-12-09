@@ -50,7 +50,8 @@ public sealed class GrpcServer : IAsyncDisposable
         Action<RaindropServer.Security.RateLimitOptions>? rateLimits = null,
         Action<RaindropServer.E2ee.E2eeOptions>? e2ee = null,
         Action<UserOptions>? users = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        bool withIdentityKey = true)
     {
         var folder = Path.Combine(Path.GetTempPath(), $"raindrop-grpc-{Guid.NewGuid():N}");
         Directory.CreateDirectory(folder);
@@ -62,9 +63,12 @@ public sealed class GrpcServer : IAsyncDisposable
         if (voice is not null)
             services.AddSingleton(voice);
 
-        // Likewise: the library only fills in its placeholder identity when the host gave none.
+        // Likewise: the library only fills in its placeholder identity when the host gave none. Devices
+        // sign in against the server's identity key, so one is given unless a test asks for none.
         if (identity is not null)
             services.AddSingleton(identity);
+        else if (withIdentityKey)
+            services.AddSingleton(new ServerIdentity(ServerIdentity.CurrentProtocolVersion, null, ServerKey));
 
         // And the push gateway: the notifications subsystem only fills in the HTTP one.
         if (pushGateway is not null)
@@ -102,26 +106,56 @@ public sealed class GrpcServer : IAsyncDisposable
         return new GrpcServer(app, folder, channel);
     }
 
-    /// <summary>The password <see cref="RegisterAsync"/> gives every account.</summary>
-    public const string Password = "correct horse battery";
+    /// <summary>The identity key a test server signs devices in against, unless a test gives its own.</summary>
+    public static readonly byte[] ServerKey = [0x04, .. Enumerable.Repeat((byte)7, 64)];
 
-    /// <summary>Registers a member and returns their session token.</summary>
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, TestDevice> _devices = new();
+
+    /// <summary>
+    /// Registers a new member from a device of a new identity, as a client does, and returns their session
+    /// token, which is bound to that device. Two anonymous calls (<c>BeginAuth</c>, <c>CompleteAuth</c>).
+    /// </summary>
     public async Task<(string Token, string UserId)> RegisterAsync(string? username = null, string? inviteCode = null)
     {
-        var userId = Guid.NewGuid().ToString("D");
-        var request = new Proto.RegisterRequest
+        var device = new TestIdentity().NewDevice();
+        var session = await SignInAsync(device, username ?? $"u{Guid.NewGuid():N}"[..16], inviteCode);
+        var userId = device.Owner.UserId.ToString("D");
+        _devices[userId] = device;
+        return (session.Token, userId);
+    }
+
+    /// <summary>The device <see cref="RegisterAsync"/> registered <paramref name="userId"/> from.</summary>
+    public TestDevice DeviceOf(string userId) => _devices[userId];
+
+    /// <summary>
+    /// Signs <paramref name="device"/> in: registers the account when the UUID has none (with
+    /// <paramref name="username"/>), registers the device when the account has not seen it, and brings back
+    /// an account that left with its data.
+    /// </summary>
+    public async Task<Proto.Session> SignInAsync(
+        TestDevice device, string? username = null, string? inviteCode = null, byte[]? serverKey = null)
+    {
+        var users = new Proto.UserService.UserServiceClient(Channel);
+        var userId = device.Owner.UserId.ToString("D");
+        var nonce = (await users.BeginAuthAsync(new Proto.BeginAuthRequest { UserId = userId })).Nonce;
+        var request = new Proto.CompleteAuthRequest
         {
             UserId = userId,
-            Username = username ?? $"u{Guid.NewGuid():N}"[..16],
-            Password = Password
+            DeviceId = device.DeviceId.ToString("D"),
+            Nonce = nonce,
+            Signature = ByteString.CopyFrom(device.SignChallenge(serverKey ?? ServerKey, nonce.ToByteArray())),
+            Certificate = ByteString.CopyFrom(device.Certificate)
         };
+        if (username is not null)
+            request.Username = username;
         if (inviteCode is not null)
             request.InviteCode = inviteCode;
 
-        var response = await new Proto.UserService.UserServiceClient(Channel).RegisterAsync(request);
-
-        return (response.Session.Token, userId);
+        return (await users.CompleteAuthAsync(request)).Session;
     }
+
+    /// <summary>Signs a member <see cref="RegisterAsync"/> made in again from the same device.</summary>
+    public Task<Proto.Session> SignInAgainAsync(string userId) => SignInAsync(DeviceOf(userId));
 
     public static Metadata As(string token) => new() { { "authorization", $"Bearer {token}" } };
 
@@ -212,8 +246,12 @@ public class GrpcTests
 
         // Bound from the start: a call that needs a device-bound session goes through at once.
         var devices = new Proto.DeviceService.DeviceServiceClient(server.Channel);
-        await devices.PutKeyBackupAsync(
-            new Proto.PutKeyBackupRequest { Blob = ByteString.CopyFromUtf8("sealed") }, GrpcServer.As(session.Token));
+        await devices.PutIdentityVaultAsync(new Proto.PutIdentityVaultRequest
+        {
+            LookupId = "0123456789abcdef0123456789abcdef",
+            SealedRoot = ByteString.CopyFromUtf8("sealed root"),
+            Vault = ByteString.CopyFromUtf8("vault")
+        }, GrpcServer.As(session.Token));
 
         var replayed = await Refused(async () => await users.CompleteAuthAsync(request));
         Assert.Equal(StatusCode.Unauthenticated, replayed.StatusCode);
@@ -223,7 +261,7 @@ public class GrpcTests
     [Fact]
     public async Task Recovery_and_pairing_start_without_a_session_and_are_rate_limited()
     {
-        await using var server = await GrpcServer.StartAsync();
+        await using var server = await GrpcServer.StartAsync(withIdentityKey: false);
         var devices = new Proto.DeviceService.DeviceServiceClient(server.Channel);
 
         var missing = await Refused(async () => await devices.GetSealedRootAsync(
@@ -302,14 +340,13 @@ public class GrpcTests
     }
 
     [Fact]
-    public async Task Registering_and_password_sign_in_are_limited_per_address()
+    public async Task Signing_in_is_limited_per_address()
     {
         await using var server = await GrpcServer.StartAsync(e2ee: e2ee => e2ee.AnonymousRequestsPerMinute = 3);
         var users = new Proto.UserService.UserServiceClient(server.Channel);
 
-        await server.RegisterAsync();
+        await server.RegisterAsync(); // BeginAuth and CompleteAuth
         await users.CheckUsernameAsync(new Proto.CheckUsernameRequest { Username = "somebody" });
-        await Refused(async () => await users.LoginAsync(new Proto.LoginRequest { Username = "nobody", Password = "wrong password" }));
 
         var limited = await Refused(() => server.RegisterAsync());
         Assert.Equal(StatusCode.ResourceExhausted, limited.StatusCode);
@@ -320,7 +357,7 @@ public class GrpcTests
     [Fact]
     public async Task A_server_without_an_identity_key_refuses_device_sign_in()
     {
-        await using var server = await GrpcServer.StartAsync();
+        await using var server = await GrpcServer.StartAsync(withIdentityKey: false);
         var refused = await Refused(async () => await new Proto.UserService.UserServiceClient(server.Channel)
             .BeginAuthAsync(new Proto.BeginAuthRequest { UserId = Guid.NewGuid().ToString("D") }));
 
@@ -1408,8 +1445,7 @@ public class VoiceSignalLossGrpcTests
         var voice = new Proto.VoiceService.VoiceServiceClient(server.Channel);
         var channelId = channel.ToString("D");
 
-        var laptop = (await new Proto.UserService.UserServiceClient(server.Channel).LoginAsync(
-            new Proto.LoginRequest { UserId = userId.ToString("D"), Password = "correct horse battery" })).Session.Token;
+        var laptop = (await server.SignInAgainAsync(userId.ToString("D"))).Token;
         var joined = await voice.JoinVoiceAsync(new Proto.JoinVoiceRequest { ChannelId = channelId }, GrpcServer.As(laptop));
 
         Assert.Single(joined.Participants, participant => participant.UserId == userId.ToString("D"));

@@ -257,7 +257,7 @@ internal sealed class DashboardRoutes(
 
     private static DashboardSession Session(HttpContext context) => (DashboardSession)context.Items[SessionKey]!;
 
-    private static string Caller(HttpContext context) => context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    private static string Caller(HttpContext context) => CallerAddress.Of(context.Connection.RemoteIpAddress);
 
     private void SetCookie(HttpContext context, DashboardSession session) =>
         context.Response.Cookies.Append(CookieName, session.Token,

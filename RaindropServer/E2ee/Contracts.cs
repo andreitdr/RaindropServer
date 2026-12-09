@@ -13,9 +13,6 @@ public record ListDevicesRequest(IReadOnlyList<Guid> UserIds);
 /// <param name="DeviceId">The device to revoke; one of the caller's own.</param>
 public record RevokeDeviceRequest(Guid DeviceId);
 
-/// <param name="Password">The account password, confirming an irreversible reset.</param>
-public record ResetIdentityRequest(string Password);
-
 /// <param name="DeviceId">The device, one of the caller's own.</param>
 /// <param name="Certificate">Its certificate, exactly as uploaded; clients verify it themselves.</param>
 /// <param name="CreatedAtUtc">When it was registered.</param>
@@ -38,36 +35,6 @@ public record SessionChallengeResponse(byte[] Nonce, DateTime ExpiresAtUtc);
 /// The device signature key's Ed25519 signature over <c>"raindrop/session-binding/v1\n" ‖ nonce</c>.
 /// </param>
 public record BindSessionRequest(Guid DeviceId, byte[] Signature);
-
-// ── Key backup ───────────────────────────────────────────────────────────────
-
-/// <param name="Blob">The sealed backup, as the client produced it. At most 64 KiB.</param>
-public record PutKeyBackupRequest(byte[] Blob);
-
-/// <param name="Blob">The sealed backup, or null when the user has none.</param>
-/// <param name="UpdatedAtUtc">When it was stored.</param>
-public record KeyBackupResponse(byte[]? Blob, DateTime? UpdatedAtUtc);
-
-// ── Linking a new device ─────────────────────────────────────────────────────
-
-/// <param name="Offer">The new device's link offer: opaque to the server, at most 4 KiB.</param>
-public record StartDeviceLinkRequest(byte[] Offer);
-
-/// <param name="LinkId">What the new device shows (in its link code) for an existing device to fetch.</param>
-/// <param name="ExpiresAtUtc">When the link lapses.</param>
-public record StartDeviceLinkResponse(string LinkId, DateTime ExpiresAtUtc);
-
-public record DeviceLinkRequest(string LinkId);
-
-/// <param name="Offer">The new device's offer, for an existing device to check against the link code.</param>
-public record DeviceLinkOfferResponse(byte[] Offer);
-
-/// <param name="LinkId">The link being approved.</param>
-/// <param name="Approval">The existing device's answer, encrypted to the new device. At most 8 KiB.</param>
-public record ApproveDeviceLinkRequest(string LinkId, byte[] Approval);
-
-/// <param name="Approval">The approval once an existing device has given it, else null.</param>
-public record DeviceLinkApprovalResponse(byte[]? Approval);
 
 // ── Events ───────────────────────────────────────────────────────────────────
 

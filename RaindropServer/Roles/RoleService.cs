@@ -516,6 +516,28 @@ public sealed class RoleService
         return true;
     }
 
+    /// <summary>
+    /// Takes away every role <paramref name="userId"/> still holds from an account that was erased, before
+    /// the id becomes a member again: an erased account starts again from scratch, and its old roles must
+    /// not pass to whoever registers next. Refused (<c>last_owner</c>) while it is the only holder of the
+    /// owner role, since taking that away would let the next person to register claim the server.
+    /// </summary>
+    public async Task ClearForNewAccountAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var held = await _store.ListForUserAsync(userId, cancellationToken);
+        if (held.Count == 0)
+            return;
+
+        if (held.FirstOrDefault(role => role.Kind == RoleKind.Owner) is { } owner
+            && await IsSoleHolderAsync(owner, userId, cancellationToken))
+            throw ApiException.Conflict("last_owner",
+                "This account was the only owner of the server when it was erased, so it cannot be registered " +
+                "again until the server's owner gives the owner role to another member from the console.");
+
+        foreach (var role in held)
+            await RoleChangedAsync(await _store.UnassignAsync(userId, role.RoleId, cancellationToken), userId, role.RoleId, false);
+    }
+
     // ── Helpers ──────────────────────────────────────────────────────────────
 
     /// <summary>

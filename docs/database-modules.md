@@ -5,7 +5,7 @@
 [`IDatabaseDriver`](../RaindropServer/Data/IDatabaseDriver.cs) is the whole contract a database module
 implements: a `Name`, a store per kind of data (`IUserStore`, `IChannelStore`, `IRoleStore`,
 `ITextMessageStore`, `IDeletedMessageStore`, `IVoiceMuteStore`, `IAttachmentStore`, and for end-to-end
-encryption `IDeviceStore` and `IKeyBackupStore`, and for [notifications](notifications.md) `IReadMarkerStore`,
+encryption `IDeviceStore`, and for [notifications](notifications.md) `IReadMarkerStore`,
 `INotificationMuteStore` and `IPushTargetStore`), and idempotent baseline schema DDL (`EnsureSchemaAsync` — must be safe to run on every
 startup, since it runs unless `DatabaseOptions.AutoCreateSchema` is turned off) and schema migrations
 (`GetSchemaStatusAsync`, `MigrateSchemaAsync` — see [Schema migrations](#schema-migrations)).
@@ -108,7 +108,7 @@ Each is one file: `SqliteDatabaseDriver.cs`, `PostgresDatabaseDriver.cs`, `SqlSe
 Tables: `raindrop_users`, `raindrop_channels`, `raindrop_text_messages`, `raindrop_roles`,
 `raindrop_role_permissions`, `raindrop_member_roles`, `raindrop_deleted_messages`, `raindrop_permission_rollouts`,
 `raindrop_voice_mutes`, and for [end-to-end encryption](e2ee.md#storage) `raindrop_user_identities`,
-`raindrop_devices`, `raindrop_key_backups`, `raindrop_identity_vaults`, `raindrop_authenticators` and the delivery service's `raindrop_mls_groups`,
+`raindrop_devices`, `raindrop_identity_vaults`, `raindrop_authenticators` and the delivery service's `raindrop_mls_groups`,
 `raindrop_mls_commits`, `raindrop_mls_commit_devices` (which device submitted each commit),
 `raindrop_mls_key_packages`, `raindrop_mls_welcomes`, `raindrop_mls_group_resets` (every reset of a channel's
 group to a new generation) and `raindrop_mls_group_bans` (devices and accounts kept out of a channel's group), and
@@ -119,7 +119,7 @@ read), `raindrop_message_reports` (reported encrypted messages, with the text th
 [migrations](#schema-migrations) rather than the baseline, `raindrop_server_bans` and `raindrop_invites` and
 `raindrop_invite_uses` ([kick, ban and invites](members.md#removing-members-kick-and-ban)).
 
-`CreateDeviceStore`, `CreateKeyBackupStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
+`CreateDeviceStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
 `NotSupportedException`, so a third-party driver written before end-to-end encryption still loads; it
 fails only when those stores are used. `RelationalDatabaseDriver` implements both, so a driver deriving
@@ -222,7 +222,7 @@ now on is a numbered migration in
 SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (default `true`; return
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
-enforces it). `All` holds `0001_server_bans` and `0002_invites` so far. A migration that creates a table must also have that table in
+enforces it). `All` holds `0001_server_bans`, `0002_invites` and `0003_clear_legacy_credentials` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -234,6 +234,11 @@ fails otherwise.
 - `0002_invites` creates `raindrop_invites(invite_id PK, code_hash unique, created_by, created_at, expires_at,
   max_uses, uses, revoked_at)` (`code_hash` is the SHA-256 hex of the normalised code; the code itself is never
   stored) and `raindrop_invite_uses(invite_id, user_id PK, used_at)`, who joined with which invite.
+- `0003_clear_legacy_credentials` creates nothing. It sets every `raindrop_users.password_hash` to NULL and
+  empties `raindrop_key_backups`, which the removed password calls and per-server key backup left behind. The
+  column and the table stay, empty and unused, because the frozen baseline would create the table again on
+  every start. **It cannot be reversed**: going back to an older build, which expects passwords and backups,
+  needs a database backup taken before this one ran.
 
 `IDatabaseDriver` gained `CreateServerBanStore` and `CreateInviteStore` (`IServerBanStore`, `IInviteStore`), with
 the same refusing defaults as `CreateDeviceStore`, so an older third-party driver loads and fails only when

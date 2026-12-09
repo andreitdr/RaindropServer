@@ -41,47 +41,23 @@ public record UsernameAvailabilityRequest(string Username);
 /// <param name="UserId">The UUID to resolve to a display name.</param>
 public record LookupUserRequest(Guid UserId);
 
-/// <param name="UserId">The GUID the client generated for this server.</param>
-/// <param name="Username">The username to claim; must be unused on this server.</param>
-/// <param name="Password">The password that will guard this UUID from now on.</param>
-/// <param name="InviteCode">An invite code, needed when the server's registration is invite-only.</param>
-public record RegisterRequest(Guid UserId, string Username, string Password, string? InviteCode = null);
-
-/// <param name="UserId">The UUID to log in as. Optional if <paramref name="Username"/> is given.</param>
-/// <param name="Username">An alternative to <paramref name="UserId"/> for clients that lost their UUID.</param>
-/// <param name="Password">The account password.</param>
-public record LoginRequest(Guid? UserId, string? Username, string Password);
-
-/// <param name="UserId">The UUID of the preserved account to restore. Optional if <paramref name="Username"/> is given.</param>
-/// <param name="Username">
-/// An alternative to <paramref name="UserId"/> for clients that lost their UUID — the username stays
-/// reserved for as long as the account is preserved, so it still finds the account.
-/// </param>
-/// <param name="Password">The password the account had when it left.</param>
-public record RejoinRequest(Guid? UserId, string? Username, string Password);
-
-/// <param name="CurrentPassword">The password in use today, as a confirmation of identity.</param>
-/// <param name="NewPassword">The replacement password.</param>
-public record ChangePasswordRequest(string CurrentPassword, string NewPassword);
-
 /// <param name="Username">The new username to claim; must be unused on this server.</param>
 public record ChangeUsernameRequest(string Username);
 
-/// <param name="Password">The account password, confirming this irreversible request.</param>
 /// <param name="PreserveData">
-/// True to keep the username and password for a possible return (erased automatically once the
+/// True to keep the username for a possible return (erased automatically once the
 /// retention window closes); false to erase them immediately. Messages stay either way — they are
 /// linked to the UUID, not to the account.
 /// </param>
-public record LeaveRequest(string Password, bool PreserveData);
+public record LeaveRequest(bool PreserveData);
 
 // ── Responses ────────────────────────────────────────────────────────────────
 
 /// <summary>Tells a client which flow to show for a UUID before it has any credentials to offer.</summary>
 /// <param name="UserId">The UUID that was asked about.</param>
 /// <param name="State">
-/// <c>unregistered</c> or <c>erased</c> — send the user through registration; <c>active</c> — ask for
-/// the password; <c>left_preserved</c> — offer to rejoin.
+/// <c>unregistered</c> or <c>erased</c> — ask for a username; <c>active</c> — sign in;
+/// <c>left_preserved</c> — signing in rejoins.
 /// </param>
 /// <param name="Username">The username held by this UUID, when it still has one.</param>
 /// <param name="DataExpiresAtUtc">When a preserved account will be erased, if it is preserved.</param>

@@ -216,9 +216,7 @@ public class DeviceServiceTests
         var sessions = new InMemorySessionStore(new UserOptions());
         var e2ee = new E2eeOptions();
         var service = new DeviceService(
-            driver.CreateDeviceStore(options), driver.CreateKeyBackupStore(options), users,
-            new Pbkdf2PasswordHasher(), sessions, new InMemoryDeviceLinkRelay(e2ee),
-            new RecordingPublisher(), e2ee);
+            driver.CreateDeviceStore(options), users, sessions, new RecordingPublisher(), e2ee);
         return (service, users, sessions);
     }
 
@@ -227,22 +225,23 @@ public class DeviceServiceTests
     {
         var (service, users, _) = await CreateAsync();
         await Sessions.ActiveUserAsync(users, Fixtures.CertificateUserId);
-        var owner = Sessions.For(Fixtures.CertificateUserId);
-        var somebodyElse = Sessions.For((await Sessions.ActiveUserAsync(users)).UserId);
+        var owner = Sessions.For(Fixtures.CertificateUserId, Fixtures.CertificateDeviceId);
+        var somebodyElse = Sessions.For((await Sessions.ActiveUserAsync(users)).UserId, Fixtures.CertificateDeviceId);
         var certificate = Fixtures.Load("certificate");
 
         var other = await Assert.ThrowsAsync<ApiException>(() =>
-            service.RegisterDeviceAsync(somebodyElse, new RegisterDeviceRequest(certificate), default));
+            service.RegisterCertificateAsync(somebodyElse.UserId, certificate, default));
         Assert.Equal("certificate_mismatch", other.Code);
 
         var tampered = (byte[])certificate.Clone();
         tampered[^1] ^= 1;
         Assert.Equal("invalid_certificate", (await Assert.ThrowsAsync<ApiException>(() =>
-            service.RegisterDeviceAsync(owner, new RegisterDeviceRequest(tampered), default))).Code);
+            service.RegisterCertificateAsync(owner.UserId, tampered, default))).Code);
 
-        var registered = await service.RegisterDeviceAsync(owner, new RegisterDeviceRequest(certificate), default);
+        var registered = await service.RegisterCertificateAsync(owner.UserId, certificate, default);
         Assert.Equal(Fixtures.CertificateDeviceId, registered.DeviceId);
-        await service.RegisterDeviceAsync(owner, new RegisterDeviceRequest(certificate), default); // idempotent
+        // What a client sends on connecting: its own certificate again, which changes nothing.
+        await service.RegisterDeviceAsync(owner, new RegisterDeviceRequest(certificate), default);
 
         var listed = await service.ListDevicesAsync(somebodyElse,
             new ListDevicesRequest([Fixtures.CertificateUserId]), default);
@@ -250,21 +249,38 @@ public class DeviceServiceTests
     }
 
     [Fact]
-    public async Task A_password_alone_cannot_change_what_encryption_depends_on()
+    public async Task A_session_not_bound_to_a_device_cannot_change_the_account_s_devices()
     {
         var (service, users, _) = await CreateAsync();
         await Sessions.ActiveUserAsync(users, Fixtures.CertificateUserId);
-        var passwordOnly = Sessions.For(Fixtures.CertificateUserId);
-        await service.RegisterDeviceAsync(passwordOnly, new RegisterDeviceRequest(Fixtures.Load("certificate")), default);
+        var certificate = Fixtures.Load("certificate");
+        await service.RegisterCertificateAsync(Fixtures.CertificateUserId, certificate, default);
+        var unbound = Sessions.For(Fixtures.CertificateUserId);
 
         async Task<string> Code(Func<Task> call) => (await Assert.ThrowsAsync<ApiException>(call)).Code;
 
         Assert.Equal("device_required", await Code(() =>
-            service.PutBackupAsync(passwordOnly, new PutKeyBackupRequest([1, 2, 3]), default)));
+            service.RevokeDeviceAsync(unbound, new RevokeDeviceRequest(Fixtures.CertificateDeviceId), default)));
         Assert.Equal("device_required", await Code(() =>
-            service.RevokeDeviceAsync(passwordOnly, new RevokeDeviceRequest(Fixtures.CertificateDeviceId), default)));
-        Assert.Equal("device_required", await Code(() =>
-            service.GetLinkOfferAsync(passwordOnly, new DeviceLinkRequest("ABCDEFGHJK"), default)));
+            service.RegisterDeviceAsync(unbound, new RegisterDeviceRequest(certificate), default)));
+    }
+
+    [Fact]
+    public async Task A_session_cannot_add_another_device_which_has_to_sign_in_for_itself()
+    {
+        // Adding a device through a session would skip the authenticator, which only signing in asks for.
+        var (service, users, _) = await CreateAsync();
+        var person = new TestIdentity();
+        await Sessions.ActiveUserAsync(users, person.UserId);
+        var phone = person.NewDevice();
+        await service.RegisterCertificateAsync(person.UserId, phone.Certificate, default);
+        var onPhone = Sessions.For(person.UserId, phone.DeviceId);
+
+        var laptop = person.NewDevice();
+        Assert.Equal("certificate_mismatch", (await Assert.ThrowsAsync<ApiException>(() =>
+            service.RegisterDeviceAsync(onPhone, new RegisterDeviceRequest(laptop.Certificate), default))).Code);
+        Assert.Single((await service.ListDevicesAsync(onPhone, new ListDevicesRequest([person.UserId]), default))
+            .Users.Single().Devices);
     }
 
     [Fact]
@@ -273,7 +289,7 @@ public class DeviceServiceTests
         var (service, users, sessions) = await CreateAsync();
         var user = await Sessions.ActiveUserAsync(users, Fixtures.CertificateUserId);
         var session = sessions.Create(user.UserId, user.Username!);
-        await service.RegisterDeviceAsync(session, new RegisterDeviceRequest(Fixtures.Load("certificate")), default);
+        await service.RegisterCertificateAsync(user.UserId, Fixtures.Load("certificate"), default);
 
         async Task<string> Code(Func<Task> call) => (await Assert.ThrowsAsync<ApiException>(call)).Code;
 
@@ -601,9 +617,7 @@ public class LiveKitRoomClientTests
 
 public class ReturningMemberTests
 {
-    private const string Password = "correct horse";
-
-    private sealed record Setup(UserService Users, RoleService Roles);
+    private sealed record Setup(UserService Users, RoleService Roles, IUserStore Store, InMemorySessionStore Sessions);
 
     private static async Task<Setup> CreateAsync()
     {
@@ -618,48 +632,37 @@ public class ReturningMemberTests
         var roleService = new RoleService(roles, users,
             new RolePermissionResolver(roles, users, cache), cache, roleOptions, events);
         var userOptions = new UserOptions();
-        var userService = new UserService(users, new Pbkdf2PasswordHasher(1_000),
-            new InMemorySessionStore(userOptions), userOptions, events,
+        var sessions = new InMemorySessionStore(userOptions);
+        var userService = new UserService(users, sessions, userOptions, events,
             listeners: [new OwnerClaim(roleService)],
-            leaveGuards: [new OwnerLeaveGuard(roleService)]);
+            leaveGuards: [new OwnerLeaveGuard(roleService)],
+            admission: [new ErasedAccountRoles(roleService)]);
 
-        return new Setup(userService, roleService);
+        return new Setup(userService, roleService, users, sessions);
     }
 
-    private static async Task<SessionResponse> RegisterAsync(Setup setup, string username) =>
-        await setup.Users.RegisterAsync(new RegisterRequest(Guid.NewGuid(), username, Password), default);
-
-    private static UserSession SessionOf(SessionResponse response) =>
-        Sessions.For(response.User.UserId) with { Username = response.User.Username };
+    /// <summary>What signing a new device in does once its signature checked out.</summary>
+    private static async Task<UserSession> RegisterAsync(Setup setup, string username, Guid? userId = null)
+    {
+        var user = await setup.Users.RegisterForDeviceAsync(userId ?? Guid.NewGuid(), username, default);
+        var session = await setup.Users.OpenDeviceSessionAsync(user, Guid.NewGuid(), default);
+        return setup.Sessions.TryValidate(session.Token, out var live) ? live : throw new InvalidOperationException();
+    }
 
     [Fact]
-    public async Task A_client_that_lost_its_uuid_logs_back_in_by_username_as_the_same_member()
+    public async Task A_preserved_owner_comes_back_and_is_still_the_owner()
     {
         var setup = await CreateAsync();
         var owner = await RegisterAsync(setup, "alice");
 
-        var again = await setup.Users.LoginAsync(new LoginRequest(null, "Alice", Password), default);
+        await setup.Users.LeaveAsync(owner, new LeaveRequest(PreserveData: true), default);
+        var left = (await setup.Store.FindByIdAsync(owner.UserId, default))!;
+        Assert.Equal(UserStatus.LeftDataPreserved, left.Status);
 
-        Assert.Equal(owner.User.UserId, again.User.UserId);
-        Assert.True(await setup.Roles.IsSoleOwnerAsync(again.User.UserId, default));
-    }
+        var back = await setup.Users.RejoinForDeviceAsync(left, default);
 
-    [Fact]
-    public async Task A_preserved_owner_rejoins_by_username_and_is_still_the_owner()
-    {
-        var setup = await CreateAsync();
-        var owner = await RegisterAsync(setup, "alice");
-
-        await setup.Users.LeaveAsync(SessionOf(owner), new LeaveRequest(Password, PreserveData: true), default);
-
-        var left = await Assert.ThrowsAsync<ApiException>(() =>
-            setup.Users.LoginAsync(new LoginRequest(null, "alice", Password), default));
-        Assert.Equal("account_left", left.Code);
-
-        var rejoined = await setup.Users.RejoinAsync(new RejoinRequest(null, "alice", Password), default);
-
-        Assert.Equal(owner.User.UserId, rejoined.User.UserId);
-        Assert.True(await setup.Roles.IsSoleOwnerAsync(rejoined.User.UserId, default));
+        Assert.Equal(UserStatus.Active, back.Status);
+        Assert.True(await setup.Roles.IsSoleOwnerAsync(owner.UserId, default));
     }
 
     [Fact]
@@ -670,16 +673,46 @@ public class ReturningMemberTests
         await RegisterAsync(setup, "bob");
 
         var refused = await Assert.ThrowsAsync<ApiException>(() =>
-            setup.Users.LeaveAsync(SessionOf(owner), new LeaveRequest(Password, PreserveData: false), default));
+            setup.Users.LeaveAsync(owner, new LeaveRequest(PreserveData: false), default));
         Assert.Equal("last_owner", refused.Code);
 
-        // Refused before anything was written: the owner can still log in.
-        await setup.Users.LoginAsync(new LoginRequest(owner.User.UserId, null, Password), default);
+        // Refused before anything was written.
+        Assert.Equal(UserStatus.Active, (await setup.Store.FindByIdAsync(owner.UserId, default))!.Status);
 
         await setup.Roles.GrantFromConsoleAsync("bob", "owner", default);
-        var left = await setup.Users.LeaveAsync(SessionOf(owner), new LeaveRequest(Password, PreserveData: false), default);
+        var left = await setup.Users.LeaveAsync(owner, new LeaveRequest(PreserveData: false), default);
 
         Assert.Equal(StateNames.Erased, left.State);
+    }
+
+    [Fact]
+    public async Task An_erased_account_registered_again_starts_without_its_old_roles()
+    {
+        var setup = await CreateAsync();
+        await RegisterAsync(setup, "alice"); // the owner
+        var bob = await RegisterAsync(setup, "bob");
+        await setup.Roles.GrantFromConsoleAsync("bob", "owner", default);
+
+        await setup.Users.LeaveAsync(bob, new LeaveRequest(PreserveData: false), default);
+        var robert = await RegisterAsync(setup, "robert", bob.UserId);
+
+        var roles = await setup.Roles.GetMemberRolesAsync(robert, bob.UserId, default);
+        Assert.Equal([RoleKindNames.Of(RoleKind.Everyone)], roles.Roles.Select(role => role.Kind));
+    }
+
+    [Fact]
+    public async Task An_erased_sole_owner_is_not_registered_again_which_would_leave_the_server_ownerless()
+    {
+        var setup = await CreateAsync();
+        var alice = await RegisterAsync(setup, "alice");
+        // Erased without leaving: as a preserved account is when its retention closes.
+        var record = (await setup.Store.FindByIdAsync(alice.UserId, default))!;
+        await setup.Store.UpdateAsync(record.AsErased(DateTime.UtcNow), default);
+
+        var refused = await Assert.ThrowsAsync<ApiException>(() => RegisterAsync(setup, "mallory", alice.UserId));
+
+        Assert.Equal("last_owner", refused.Code);
+        Assert.True(await setup.Roles.IsSoleOwnerAsync(alice.UserId, default));
     }
 }
 

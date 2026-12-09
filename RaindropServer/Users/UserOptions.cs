@@ -36,15 +36,6 @@ public sealed class UserOptions
     /// <summary>How often expired preserved accounts are swept and erased.</summary>
     public TimeSpan RetentionSweepInterval { get; set; } = TimeSpan.FromHours(6);
 
-    /// <summary>The shortest password this server accepts.</summary>
-    public int MinimumPasswordLength { get; set; } = 8;
-
-    /// <summary>
-    /// The longest password this server accepts. A cap keeps an absurdly long password from being
-    /// pushed through the hash function.
-    /// </summary>
-    public int MaximumPasswordLength { get; set; } = 256;
-
     /// <summary>
     /// Who may join: anyone who can reach the server, or only somebody with an invite code. Members who
     /// left and come back are never asked for one. Advertised in the handshake, so clients know to ask.
@@ -73,17 +64,6 @@ public sealed class UserOptions
                 "reading rather than typing.");
 
         report.Range("maximumKickDays", MaximumKickDuration, TimeSpan.FromHours(1), TimeSpan.FromDays(365));
-
-        if (MinimumPasswordLength < 1)
-            report.Error("minimumPasswordLength", "must be at least 1: a server cannot accept an empty password.");
-        else if (MinimumPasswordLength < 8)
-            report.Warn("minimumPasswordLength",
-                $"is {MinimumPasswordLength}. Eight characters is the shortest most guidance considers a password at all.");
-
-        if (MaximumPasswordLength < MinimumPasswordLength)
-            report.Error("minimumPasswordLength",
-                $"is {MinimumPasswordLength}, longer than the {MaximumPasswordLength}-character maximum, so no password " +
-                "this server accepts exists.");
 
         if (RetentionSweepInterval <= TimeSpan.Zero)
             report.Error("retentionSweepInterval", "must be positive, or expired accounts are never erased.");

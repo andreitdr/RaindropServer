@@ -19,17 +19,17 @@ internal sealed class RelationalUserStore : RelationalStore, IUserStore
     public const string Table = "raindrop_users";
 
     private const string Columns =
-        "user_id, username, username_normalized, password_hash, status, created_at, last_login_at, left_at, data_expires_at";
+        "user_id, username, username_normalized, status, created_at, last_login_at, left_at, data_expires_at";
 
     private const string SelectSql = $"SELECT {Columns} FROM {Table}";
 
     private const string InsertSql =
         $"INSERT INTO {Table} ({Columns}) VALUES " +
-        "(@user_id, @username, @username_normalized, @password_hash, @status, @created_at, @last_login_at, @left_at, @data_expires_at)";
+        "(@user_id, @username, @username_normalized, @status, @created_at, @last_login_at, @left_at, @data_expires_at)";
 
     private const string UpdateSql =
         $"UPDATE {Table} SET username = @username, username_normalized = @username_normalized, " +
-        "password_hash = @password_hash, status = @status, created_at = @created_at, " +
+        "status = @status, created_at = @created_at, " +
         "last_login_at = @last_login_at, left_at = @left_at, data_expires_at = @data_expires_at " +
         "WHERE user_id = @user_id";
 
@@ -137,12 +137,11 @@ internal sealed class RelationalUserStore : RelationalStore, IUserStore
         UserId = Guid.Parse(reader.GetString(0)),
         Username = reader.IsDBNull(1) ? null : reader.GetString(1),
         UsernameNormalized = reader.IsDBNull(2) ? null : reader.GetString(2),
-        PasswordHash = reader.IsDBNull(3) ? null : reader.GetString(3),
-        Status = (UserStatus)reader.GetInt32(4),
-        CreatedAtUtc = Driver.ReadTimestamp(reader, 5),
-        LastLoginAtUtc = reader.IsDBNull(6) ? null : Driver.ReadTimestamp(reader, 6),
-        LeftAtUtc = reader.IsDBNull(7) ? null : Driver.ReadTimestamp(reader, 7),
-        DataExpiresAtUtc = reader.IsDBNull(8) ? null : Driver.ReadTimestamp(reader, 8)
+        Status = (UserStatus)reader.GetInt32(3),
+        CreatedAtUtc = Driver.ReadTimestamp(reader, 4),
+        LastLoginAtUtc = reader.IsDBNull(5) ? null : Driver.ReadTimestamp(reader, 5),
+        LeftAtUtc = reader.IsDBNull(6) ? null : Driver.ReadTimestamp(reader, 6),
+        DataExpiresAtUtc = reader.IsDBNull(7) ? null : Driver.ReadTimestamp(reader, 7)
     };
 
     private void BindUser(DbCommand command, UserRecord user)
@@ -150,7 +149,6 @@ internal sealed class RelationalUserStore : RelationalStore, IUserStore
         AddValue(command, "@user_id", user.UserId.ToString());
         AddValue(command, "@username", user.Username);
         AddValue(command, "@username_normalized", user.UsernameNormalized);
-        AddValue(command, "@password_hash", user.PasswordHash);
         AddValue(command, "@status", (int)user.Status);
         AddTimestamp(command, "@created_at", user.CreatedAtUtc);
         AddTimestamp(command, "@last_login_at", user.LastLoginAtUtc);

@@ -36,8 +36,7 @@ public static class RateLimitPolicies
         ["/raindrop.v1.MemberService/RevokeInvite"] = RateLimitOptions.ChangesPolicy,
 
         // Changes to the account.
-        ["/raindrop.v1.UserService/ChangeUsername"] = RateLimitOptions.ChangesPolicy,
-        ["/raindrop.v1.UserService/ChangePassword"] = RateLimitOptions.ChangesPolicy
+        ["/raindrop.v1.UserService/ChangeUsername"] = RateLimitOptions.ChangesPolicy
     };
 
     /// <summary>The class <paramref name="method"/> (a full gRPC method name, as <c>ServerCallContext.Method</c> gives it) is in.</summary>

@@ -5,7 +5,7 @@ Raindrop's end-to-end encryption uses MLS (RFC 9420), run entirely on clients by
 page covers what the server *does* hold and do:
 
 - **The identity layer:** users' public identity keys, their devices, which session runs on which
-  device, sealed key backups, and the relay for linking a new device.
+  device, the identity vault and authenticator, and the relay for pairing a new device.
 - **The MLS delivery service:** ordering, storing and fanning out the traffic of each channel's MLS
   group, none of which it can read. See [The delivery service](#the-delivery-service) below.
 
@@ -46,19 +46,21 @@ encrypt).
 
 ## The model
 
-- **One identity key per user** (Ed25519). The private half is only ever on the user's devices and
-  inside their sealed backup. The server stores the public half so other users can fetch it, and
+- **One identity key per user** (Ed25519). The private half is derived from the person's root secret
+  on their devices and is never stored. The server stores the public half so other users can fetch it, and
   clients pin it (trust on first use, with safety numbers to verify).
 - **One device record per device.** A device has its own Ed25519 MLS signature key and a
   **certificate** in which the identity key binds that key to `(user id, device id)`. The format is in
   [`DeviceCertificate`](../RaindropServer/E2ee/DeviceCertificate.cs), and the same bytes go into the
   device's MLS credential.
-- **The first device a user registers establishes their identity key.** After that, a certificate
+- **The first device a user signs in with establishes their identity key.** After that, a certificate
   signed by any other key is refused with `identity_mismatch`.
-- **A password opens a session; a device key binds it.** A session proves which device it runs on by
-  signing a one-time challenge. Changing what the account's encryption depends on (revoking another
-  device, replacing the backup, approving a link) needs a bound session. Somebody holding only the
-  password therefore cannot remove the real owner's devices or overwrite their backup.
+- **A device key opens a session, already bound to that device.** There are no passwords: a device
+  signs a one-time challenge in `CompleteAuth` ([signing in](users.md#signing-in-with-a-device-key)).
+  Changing what the account's encryption depends on (revoking another device, approving a pairing)
+  needs a bound session, and so does leaving the server. `RegisterDevice` only re-confirms the session's
+  own device (`certificate_mismatch` for any other certificate): a new device always comes in through
+  `CompleteAuth`, where the authenticator is asked for, so a session cannot be used to add one without it.
 
 The server's checks are **defence in depth, not the guarantee**. Clients verify every certificate and
 identity key themselves against what they pinned, so a server that lies about keys is caught by the
@@ -70,35 +72,7 @@ clients, not trusted.
 |---|---|
 | Refuse to store or deliver things (denial of service) | Sign as a user or read what they encrypt |
 | See who has how many devices, and when they were added | Add a device to a user whose identity key is pinned: it cannot produce the certificate |
-| Let an account holder **reset** their identity with the password | Make that reset silent: every member is sent `e2ee.identity.reset`, and peers' clients see the safety number change |
 | Let a **new identity take an account over** with a claim code its owner issued (`reclaim`) | Do it quietly, or read what the old identity could: the same reset, the same event, and old history stays sealed |
-
-## Linking a new device
-
-A user adding a device while another still works moves their identity secret across without the
-server being able to read or substitute it. The cryptography is in
-[`RaindropCrypto/crates/raindrop_crypto/src/link.rs`](../../RaindropCrypto/docs/device-linking.md).
-
-1. **New device** (password session): makes its device key and an X25519 key, uploads the *offer*
-   (`device-link/start`), and shows a **link code**: `RDL2-<link id>-<commitment>-<code secret>`. The commitment is
-   128 bits of SHA-256 over the offer; the 16-byte code secret never reaches the server and is the
-   salt the approval is sealed with, so the server cannot seal an identity of its own to the new
-   device.
-2. **Existing device** (bound session): the user enters the code. The device fetches the offer
-   (`device-link/offer`) and refuses it unless it matches the commitment, so a substituted offer is
-   caught. It then certifies the new key and encrypts the identity secret and pins to the offer's
-   X25519 key (`device-link/approve`).
-3. **New device** polls `device-link/approval`, which delivers the approval once and only to the
-   session that opened the link. It opens the approval, registers its certificate, and binds.
-
-Links live in memory (`IDeviceLinkRelay`, default `InMemoryDeviceLinkRelay`) for 5 minutes.
-
-## Key backup
-
-`PutKeyBackup` stores one sealed blob per user, up to 64 KiB, sealed under a 24-word recovery key or an
-Argon2id passphrase. It needs a bound session. `GetKeyBackup` returns it to any password
-session, because a device restoring from it has no key to bind with yet, and the blob is useless
-without the recovery key.
 
 ## Identity vault, authenticator and pairing
 
@@ -165,7 +139,7 @@ also exactly the person this is for. A server owner who would rather nobody coul
 
 ### Reclaiming an account
 
-The last resort, for someone who lost every device, the recovery words and any backup, so nothing of
+The last resort, for someone who lost every device and the recovery words, so nothing of
 theirs can prove the account is theirs. The server's owner, satisfied it is really them, runs
 `reclaim <username>` in the console ([`AccountClaimService`](../RaindropServer/E2ee/AccountClaimService.cs)):
 
@@ -176,8 +150,8 @@ theirs can prove the account is theirs. The server's owner, satisfied it is real
   for that account id with the new identity key (the client's `create_identity_from_root_for`), proven
   like any sign-in. The code is spent first (`invalid_claim` for a wrong, spent, lapsed or other
   account's code, or a device already on the account); then `DeviceService.ResetIdentityForClaimAsync`
-  resets the old identity exactly as `ResetIdentity` would — devices revoked and their sessions ended,
-  key backup, vault, authenticator and recovery waits dropped, `e2ee.identity.reset` to every member —
+  resets the old identity — devices revoked and their sessions ended, identity key,
+  vault, authenticator and recovery waits dropped, `e2ee.identity.reset` to every member —
   the certificate becomes the account's identity, and the session opens.
 - The account keeps its id, username, roles and authorship. Encrypted history from before stays
   unreadable to the new identity, as forward-only history means it would.
@@ -194,18 +168,20 @@ and withdrawn (`Cancel`), from the dashboard or with `reclaims` / `reclaim-cance
 (**anonymous**, offer ≤ 1 KiB) and gets a pairing id for its pairing code plus a 256-bit take token. A
 paired device (bound session) calls `GetPairingOffer` and `ApprovePairing` (approval ≤ 512 KiB); the new
 device polls `TakePairingApproval` (**anonymous**, needs the token), which hands the approval over once.
-Pairings last `DeviceLinkLifetime` (5 min) and at most `MaximumOpenPairings` (1000) are open. Everything
+Pairings last `PairingLifetime` (5 min) and at most `MaximumOpenPairings` (1000) are open. Everything
 carried is opaque: the pairing code commits to the offer, the approval is sealed to the new device. Any
 member who guessed a pairing id could at worst stop that pairing completing.
 
 **Rate limit.** `Security/RequestThrottle`: `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot`,
-`StartPairing`, `Register`, `Login`, `Rejoin`, `CheckUsername` and `GetUserStatus` share one limit of
+`StartPairing`, `CheckUsername` and `GetUserStatus` share one limit of
 `AnonymousRequestsPerMinute` (60) per remote address, a fixed one-minute window in memory; beyond it,
 `rate_limited` (`RESOURCE_EXHAUSTED`) with a `google.rpc.RetryInfo` giving the time left in the window. `TakePairingApproval` is polled and is not counted.
-Everybody behind one address shares the limit.
+Everybody behind one address shares the limit. An IPv6 caller is counted by its /64, and an IPv4-mapped
+IPv6 address as the IPv4 one (`Security/CallerAddress`, also used by the dashboard's sign-in limit).
 
-An identity reset or an erased account deletes the vault, the authenticator and any recovery waits
-(`OnIdentityResetAsync`).
+An erased account or one claimed by a new identity loses its devices, vault, authenticator and any recovery
+waits (`OnIdentityResetAsync`). Erasing keeps the public identity key: the account's id can come back only
+with that identity, so nobody else can take it over along with the roles and messages tied to it.
 
 Not built: telling a person's connected devices that a pairing is waiting (they open it from settings and
 type or scan the code), and device names on the server — names are meant to live in the vault, where only
@@ -213,25 +189,18 @@ the person's own devices read them.
 
 ## API
 
-All authenticated. Every opaque blob (certificate, signature, nonce, backup, offer, approval, MLS
+All authenticated except where marked anonymous. Every opaque blob (certificate, signature, nonce, offer, approval, MLS
 message) is protobuf `bytes`; the server stores and relays them as it receives them.
 
 `raindrop.v1.DeviceService`:
 
 | RPC | Needs | Purpose |
 |---|---|---|
-| `RegisterDevice` | session | `{certificate}` registers a device. The first one sets the identity key. Idempotent. |
+| `RegisterDevice` | bound | `{certificate}` of the session's own device; a no-op that answers `device_exists` for a revoked one. Adds nothing. |
 | `ListDevices` | session | `{user_ids}` (≤ 500) returns each user's `identity_key` and active `devices` (`device_id`, `certificate`, `created_at`) |
 | `RevokeDevice` | bound, unless revoking this session's own device | `{device_id}` revokes it and ends its sessions |
-| `ResetIdentity` | session + `{password}` | forgets the identity key and backup and revokes every device |
 | `CreateSessionChallenge` | session | returns `{nonce, expires_at}`: 32 bytes, 2 minutes, single use |
 | `BindSession` | session | `{device_id, signature}`: Ed25519 by the device key over `"raindrop/session-binding/v1\n" ‖ nonce` |
-| `GetKeyBackup` | session | returns `{blob, updated_at}`, both absent when there is none |
-| `PutKeyBackup` | bound | `{blob}` replaces the backup |
-| `StartDeviceLink` | session | `{offer}` (≤ 4 KiB) returns `{link_id, expires_at}` |
-| `GetDeviceLinkOffer` | bound | `{link_id}` returns `{offer}` |
-| `ApproveDeviceLink` | bound | `{link_id, approval}` (≤ 8 KiB) |
-| `TakeDeviceLinkApproval` | the session that started the link | `{link_id}` returns `{approval}`, absent until approved, delivered once |
 | `GetRecoveryStatus` | bound | the account's running recovery waits: `{device_id, requested_at, eligible_at}` each |
 | `CancelRecovery` | bound | cancels every running wait for good; returns `{cancelled}` |
 
@@ -264,7 +233,7 @@ generations sends 0, which is every group on a channel that was never reset.
 - certificates and identity: `invalid_certificate`, `certificate_mismatch`, `identity_mismatch`
 - devices: `device_exists`, `too_many_devices` (10 per user), `device_not_found`
 - session binding: `device_required`, `no_challenge`, `invalid_signature`
-- lookups and payloads: `too_many_users`, `invalid_backup`, `invalid_link`, `link_not_found`
+- lookups and payloads: `too_many_users`
 - delivery: `group_exists`, `group_not_found`, `epoch_conflict`, `wrong_group` (another channel's group,
   or another generation of this one's), `invalid_mls_message`, `invalid_welcome`, `not_allowed_in_group`
   (also: a device or account a manager banned from the group), `too_many_key_packages`, `too_many_devices`,
@@ -293,12 +262,13 @@ Open-string types. The first three go to every connected member:
 
 ## Storage
 
-Three tables, created like every other (see [Database modules](database-modules.md)):
+These tables, created like every other (see [Database modules](database-modules.md)):
 
 - `raindrop_user_identities(user_id PK, identity_key, updated_at)`
 - `raindrop_devices(user_id, device_id, signature_key, certificate, created_at, revoked_at, PK(user_id, device_id))`.
   Revoked rows are kept, so a revoked device id cannot be registered again.
-- `raindrop_key_backups(user_id PK, blob_data, updated_at)`
+- `raindrop_key_backups` still exists but is empty and unused: the per-server key backup is gone, and
+  migration `0003_clear_legacy_credentials` emptied it. (The frozen baseline would create the table again.)
 - `raindrop_identity_vaults(user_id PK, lookup_id UNIQUE, sealed_root, vault, updated_at)`
 - `raindrop_authenticators(user_id PK, secret, backup_codes, last_step, created_at)` — `backup_codes` is the
   unused codes' hashes, comma-separated
@@ -355,8 +325,8 @@ so a key package is wrapped with wire format `key_package`, not bare.
   connection), the client does not discard it: it keeps it pending and settles it by syncing. The
   server must therefore relay commit bytes exactly as stored, because clients match their own commit's
   echo by the SHA-256 of its bytes.
-- **Only devices take part.** Every call needs a session [bound to a device](#the-model), so a password
-  alone cannot read a group's commits or claim anybody's key packages. A revoked device is refused even
+- **Only devices take part.** Every call needs a session [bound to a device](#the-model), so nothing
+  short of a device's key can read a group's commits or claim anybody's key packages. A revoked device is refused even
   if a session of it somehow survived.
 - **Access is the membership policy's.** [`IE2eeMembershipPolicy`](../RaindropServer/E2ee/IE2eeMembershipPolicy.cs)
   decides who belongs in a channel's group. By default that is everyone with `view_channel`, plus
@@ -452,9 +422,13 @@ consumed. Below 10 left, the owner gets `e2ee.keypackages.low`.
 
 ## Seams for plugins
 
-- `IDeviceStore` and `IKeyBackupStore` are created by the database driver. `IDatabaseDriver` has
-  default implementations that refuse, so a driver written before this still loads.
-- `IDeviceLinkRelay` is `TryAdd`, so a plugin can hold links somewhere shared.
+- `IDeviceStore` is created by the database driver. `IDatabaseDriver` has a default implementation that
+  refuses, so a driver written before this still loads.
+- `IPairingRelay` is `TryAdd`, so a plugin can hold pairings somewhere shared.
+- `IErasureListener` (`TryAddEnumerable`, in `Users/`) is told when an account is erased, by `UserService`
+  on leaving and by `RetentionCleanupService` when a preserved account expires. `ErasedMemberCleanup` is
+  the one here: it revokes the devices and drops the vault, authenticator and recovery waits, keeping the
+  identity key.
 - `IDeviceListener` (`TryAddEnumerable`) is told when a device is added or revoked, or an identity is
   reset. The MLS delivery service will use it to remove revoked devices from groups.
 - `ISessionStore.BindDevice` / `RemoveAllForDevice` have refusing defaults, so an older session store
@@ -463,7 +437,7 @@ consumed. Below 10 left, the owner gets `e2ee.keypackages.low`.
 - `IE2eeMembershipPolicy` (`TryAdd`) decides who belongs in a channel's group.
 - `IMlsGroupStore`, `IKeyPackageStore` and `IWelcomeStore` are driver factories with refusing defaults.
 - `E2eeOptions`:
-  - identities: devices per user, challenge lifetime, link lifetime, backup size, users per listing
+  - identities: devices per user, challenge lifetime, pairing lifetime, users per listing
   - delivery: message size, key packages per device and per upload, low watermark, Welcome recipients,
     log length, sync page size
   - group recovery: `GroupResetCooldown`, `GroupCreatorReservation`, `GroupInfoGrace`

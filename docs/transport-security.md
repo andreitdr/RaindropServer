@@ -71,7 +71,7 @@ replace `raindrop.pfx` and restart. The server re-signs the new fingerprint at s
 1. **The identity key must persist, and should be backed up.** Losing it makes the server a stranger
    to every client, just as losing the certificate did before identity keys existed. The certificate
    itself can now be replaced. In the Docker setup, both files live on a mounted volume.
-2. **Nothing sensitive goes in a URL or a header.** Every id, username and password travels inside a
+2. **Nothing sensitive goes in a URL or a header.** Every id and username travels inside a
    protobuf request body. The only thing in metadata is the session token (`authorization`), and the
    only URL that carries a credential is the voice relay's, which is LiveKit's short-lived token.
 

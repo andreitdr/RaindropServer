@@ -5,6 +5,7 @@ using Google.Rpc;
 using Grpc.Core;
 using Microsoft.Extensions.DependencyInjection;
 using RaindropServer.Notifications;
+using RaindropServer.Users;
 using Proto = RaindropServer.Grpc.Protocol;
 
 namespace RaindropServer.Tests;
@@ -264,7 +265,10 @@ public class NotificationTests
     {
         await using var server = await StartAsync();
         var clients = Clients.Of(server);
-        var (alice, _) = await server.RegisterAsync();
+        var (_, aliceId) = await server.RegisterAsync();
+        // Every session a client can open is bound to its device; one that is not, made here directly, is
+        // still refused.
+        var alice = server.Services.GetRequiredService<ISessionStore>().Create(Guid.Parse(aliceId), "alice").Token;
 
         var refused = await Assert.ThrowsAsync<RpcException>(async () =>
             await clients.Notifications.RegisterPushTargetAsync(new Proto.RegisterPushTargetRequest

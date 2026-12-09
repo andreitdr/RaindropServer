@@ -116,7 +116,7 @@ While the server runs, the stream only ends with a status. Its `ErrorInfo.reason
 
 | Reason | Status | Means | Client should |
 |---|---|---|---|
-| `session_ended` | `UNAUTHENTICATED` | logged out, password changed, left, or lapsed | log in, then reconnect |
+| `session_ended` | `UNAUTHENTICATED` | logged out, left, or lapsed | log in, then reconnect |
 | `too_slow` | `RESOURCE_EXHAUSTED` | more than `MaximumPendingEvents` queued for it | reconnect and re-read |
 | `server_stopping` | `UNAVAILABLE` | the server is shutting down | reconnect with backoff |
 | `connection_lost` | `UNAVAILABLE` | no heartbeat for `HeartbeatTimeout`, or the connection broke | reconnect with backoff |
@@ -125,9 +125,6 @@ While the server runs, the stream only ends with a status. Its `ErrorInfo.reason
 
 The client ending its own half of the stream is a normal close, so the server ends the call with OK.
 `GrpcEventConnection.Ending` maps the transport-independent `EventCloseReason` to these statuses.
-
-A password change revokes every session, *including the one that made the change*; that call gets a
-new token back. So that client's own stream ends `session_ended` too, and reopens with the new token.
 
 ## Heartbeats, sessions and presence
 

@@ -11,7 +11,7 @@ What the encoding looks like is RaindropProto's business; its
 - **UUIDs travel as canonical lower-case strings.** Device certificates and attestations sign ids as
   text, so the exact text matters.
 - **Times are `google.protobuf.Timestamp`.** The server reads its stores' times as UTC (`Wire.Time`).
-- **Opaque crypto blobs are `bytes`.** That covers MLS messages, certificates, signatures, backups and
+- **Opaque crypto blobs are `bytes`.** That covers MLS messages, certificates, signatures, sealed roots and vaults and
   ciphertext hashes. The server stores and relays them without parsing them, apart from the MLS
   cleartext framing it does read ([E2EE](e2ee.md)).
 - **Open sets stay strings, closed sets are enums.**

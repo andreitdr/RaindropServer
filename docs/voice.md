@@ -267,7 +267,7 @@ LiveKit does not trust without extra setup. Instead:
     connection, the `JoinGrace` sweep above still drops the member.
 - **Role changes** (`role.updated`, `role.deleted`, `member.roles`, `member.left`) queue a re-check of
   every participant (`VoicePermissionWatcher`), coalesced so a burst of changes costs one pass.
-- **Session changes** (logout, password change, leaving) queue a re-check of that member
+- **Session changes** (logout, leaving) queue a re-check of that member
   (`VoiceSessionListener`).
 - **Deleting a voice channel** ends its call (`VoiceChannelModule`, reason `channel_deleted`). This is
   best-effort against LiveKit, unlike the fail-closed message archive: a media-server outage must never

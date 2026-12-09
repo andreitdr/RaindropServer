@@ -185,7 +185,8 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers user accounts, sessions, password hashing and the retention sweep. Called for you by
+    /// Registers user accounts, sessions, the retention sweep, and the password hashing the owner
+    /// dashboard signs in with. Called for you by
     /// <see cref="AddRaindropServer"/>; call it directly only to adjust the options afterwards.
     /// </summary>
     public static IServiceCollection AddRaindropUsers(
@@ -236,6 +237,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<RoleService>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IRegistrationListener, OwnerClaim>());
         services.TryAddEnumerable(ServiceDescriptor.Singleton<ILeaveGuard, OwnerLeaveGuard>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IAdmissionPolicy, ErasedAccountRoles>());
 
         return services;
     }
@@ -392,12 +394,12 @@ public static class ServiceCollectionExtensions
     }
 
     /// <summary>
-    /// Registers end-to-end encryption identities: devices and identity keys, session binding, key
-    /// backups and the device-link relay. Called for you by <see cref="AddRaindropServer"/>.
+    /// Registers end-to-end encryption identities: devices and identity keys, session binding, the
+    /// identity vault, the authenticator and the pairing relay. Called for you by <see cref="AddRaindropServer"/>.
     /// </summary>
     /// <remarks>
-    /// <see cref="IDeviceLinkRelay"/> and <see cref="IE2eeMembershipPolicy"/> are <c>TryAdd</c>, so a
-    /// plugin can hold links somewhere shared or decide differently who belongs in a group.
+    /// <see cref="IPairingRelay"/> and <see cref="IE2eeMembershipPolicy"/> are <c>TryAdd</c>, so a
+    /// plugin can hold pairings somewhere shared or decide differently who belongs in a group.
     /// <see cref="IDeviceListener"/> implementations are added beside each other with
     /// <c>TryAddEnumerable</c>.
     /// </remarks>
@@ -410,7 +412,6 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton(options);
         services.AddRaindropUsers();
-        services.TryAddSingleton<IDeviceLinkRelay, InMemoryDeviceLinkRelay>();
         services.TryAddSingleton<DeviceService>();
         services.TryAddSingleton<IPairingRelay, InMemoryPairingRelay>();
         services.TryAddSingleton<Security.RequestThrottle>();
@@ -419,7 +420,7 @@ public static class ServiceCollectionExtensions
             sp => sp.GetRequiredService<AccountSecurityService>()));
         services.TryAddSingleton<AccountClaimService>();
         services.TryAddSingleton<DeviceAuthService>();
-        services.AddServerEventHandler<MemberEvent, ErasedMemberCleanup>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IErasureListener, ErasedMemberCleanup>());
 
         // The MLS delivery service, and keeping its groups in step with who may be in them.
         services.AddRaindropRoles();
@@ -468,7 +469,6 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(driver.CreateDeletedMessageStore(options));
         services.AddSingleton(driver.CreateVoiceMuteStore(options));
         services.AddSingleton(driver.CreateDeviceStore(options));
-        services.AddSingleton(driver.CreateKeyBackupStore(options));
         services.AddSingleton(driver.CreateIdentityVaultStore(options));
         services.AddSingleton(driver.CreateAuthenticatorStore(options));
         services.AddSingleton(driver.CreateRecoveryStore(options));

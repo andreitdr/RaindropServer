@@ -5,7 +5,7 @@ namespace RaindropServer.E2ee;
 
 /// <summary>
 /// Carries a pairing handshake between a device that has no account anywhere yet and one of the same
-/// person's paired devices. Unlike <see cref="IDeviceLinkRelay"/> the new device is anonymous: it
+/// person's paired devices. The new device is anonymous: it
 /// does not know its account until the approval gives it the person's root secret.
 /// </summary>
 /// <remarks>
@@ -62,7 +62,7 @@ public sealed class InMemoryPairingRelay : IPairingRelay
             return null;
 
         var token = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        var expires = now + _options.DeviceLinkLifetime;
+        var expires = now + _options.PairingLifetime;
         while (true)
         {
             var id = new string(RandomNumberGenerator.GetItems<char>(Alphabet, IdLength));

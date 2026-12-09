@@ -406,6 +406,7 @@ public sealed class DashboardServer : IAsyncDisposable
         Directory.CreateDirectory(folder);
 
         var services = new ServiceCollection();
+        services.AddSingleton(new ServerIdentity(ServerIdentity.CurrentProtocolVersion, null, GrpcServer.ServerKey));
         services.AddRaindropServer(configureAttachments: attachments => attachments.StoragePath = Path.Combine(folder, "attachments"));
         services.AddRaindropGrpc();
         services.AddRaindropDatabase(database =>
@@ -441,13 +442,21 @@ public sealed class DashboardServer : IAsyncDisposable
 
     public async Task<(string Token, Guid UserId, string Username)> RegisterAsync()
     {
-        var userId = Guid.NewGuid();
+        var device = new TestIdentity().NewDevice();
         var username = $"u{Guid.NewGuid():N}"[..16];
-        var response = await new Proto.UserService.UserServiceClient(Channel).RegisterAsync(new Proto.RegisterRequest
+        var users = new Proto.UserService.UserServiceClient(Channel);
+        var userId = device.Owner.UserId.ToString("D");
+        var nonce = (await users.BeginAuthAsync(new Proto.BeginAuthRequest { UserId = userId })).Nonce;
+        var response = await users.CompleteAuthAsync(new Proto.CompleteAuthRequest
         {
-            UserId = userId.ToString("D"), Username = username, Password = "correct horse battery"
+            UserId = userId,
+            DeviceId = device.DeviceId.ToString("D"),
+            Nonce = nonce,
+            Signature = Google.Protobuf.ByteString.CopyFrom(device.SignChallenge(GrpcServer.ServerKey, nonce.ToByteArray())),
+            Certificate = Google.Protobuf.ByteString.CopyFrom(device.Certificate),
+            Username = username
         });
-        return (response.Session.Token, userId, username);
+        return (response.Session.Token, device.Owner.UserId, username);
     }
 
     public async ValueTask DisposeAsync()

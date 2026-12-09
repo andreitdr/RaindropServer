@@ -197,7 +197,7 @@ public sealed record ServerConfig
             report.Section("rateLimits").Error("anonymousRequestsPerMinute", "cannot be negative; 0 lifts the limit.");
         else if (RateLimits.AnonymousRequestsPerMinute == 0)
             report.Section("rateLimits").Warn("anonymousRequestsPerMinute",
-                "is 0, so sign-in attempts and password guesses from one address are not limited at all.");
+                "is 0, so sign-in attempts from one address are not limited at all.");
 
         ValidateVoice(report);
     }
@@ -240,6 +240,11 @@ public sealed record ServerConfig
         var users = report.Section("users");
         var ceiling = (int)UserOptions.MaximumDataRetention.TotalDays;
         var valid = true;
+
+        if (Users.MinimumPasswordLength is not null)
+            users.Warn("minimumPasswordLength",
+                "no longer does anything: members sign in with a device key, and there are no passwords.",
+                "Remove the setting.");
 
         if (Users.DataRetentionDays < 1 || Users.DataRetentionDays > ceiling)
         {
@@ -484,7 +489,6 @@ public sealed record ServerConfig
     {
         options.DataRetentionAfterLeaving = TimeSpan.FromDays(Users.DataRetentionDays);
         options.SessionIdleTimeout = TimeSpan.FromHours(Users.SessionIdleTimeoutHours);
-        options.MinimumPasswordLength = Users.MinimumPasswordLength;
         options.Registration = RegistrationModeNames.Parse(Users.Registration) ?? RegistrationMode.Open;
         options.MaximumKickDuration = TimeSpan.FromDays(Users.MaximumKickDays);
     }
@@ -1048,7 +1052,9 @@ public sealed record DatabaseConfig(
 /// How long a departed user's preserved data is kept. Capped at 730 days — two years — by the server.
 /// </param>
 /// <param name="SessionIdleTimeoutHours">How long a session survives without a request.</param>
-/// <param name="MinimumPasswordLength">The shortest password this server accepts.</param>
+/// <param name="MinimumPasswordLength">
+/// Obsolete and ignored: there are no passwords any more. Still read so an older file loads, with a warning.
+/// </param>
 /// <param name="RecoveryWaitDays">
 /// How long a device that recovered the identity with the recovery words, but has no authenticator code,
 /// waits before it is let in. The account's devices are told and can cancel. 0 lets nobody in without a code.
@@ -1061,7 +1067,7 @@ public sealed record DatabaseConfig(
 public sealed record UserConfig(
     int DataRetentionDays = 730,
     double SessionIdleTimeoutHours = 12,
-    int MinimumPasswordLength = 8,
+    int? MinimumPasswordLength = null,
     double RecoveryWaitDays = 7,
     string Registration = RegistrationModeNames.Open,
     double MaximumKickDays = 30);

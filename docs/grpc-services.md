@@ -35,13 +35,13 @@ marked anonymous.
 | Service (`.proto`) | RPCs | Covered in |
 |---|---|---|
 | `ServerService` (`server.proto`) | `GetServerInfo` *(anonymous)* | [Transport security](transport-security.md) |
-| `UserService` (`users.proto`) | `GetUserStatus`, `CheckUsername`, `Register`, `Login`, `Rejoin` *(all anonymous)*, `Logout`, `GetMe`, `LookupUser`, `ChangePassword`, `ChangeUsername`, `LeaveServer` | [Users](users.md#user-api) |
+| `UserService` (`users.proto`) | `GetUserStatus`, `CheckUsername`, `BeginAuth`, `CompleteAuth`, `RequestRecovery` *(all anonymous)*, `Logout`, `GetMe`, `LookupUser`, `ChangeUsername`, `LeaveServer` | [Users](users.md#user-api) |
 | `MemberService` (`members.proto`) | `ListMembers`, `RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites`, `RevokeInvite` | [Members](members.md#member-api) |
 | `RoleService` (`roles.proto`) | `ListRoles`, `GetMyRoles`, `ListPermissions`, `GetRole`, `CreateRole`, `UpdateRole`, `DeleteRole`, `GetMemberRoles`, `AssignRole`, `UnassignRole` | [Roles & permissions](roles-and-permissions.md#role-api) |
 | `ChannelService` (`channels.proto`) | `ListChannels`, `GetChannel`, `CreateChannel`, `RenameChannel`, `DeleteChannel` | [Channels](channels.md#channel-api) |
 | `TextChannelService` (`text.proto`) | `SendMessage`, `SendEncryptedMessage`, `GetHistory`, `DeleteMessage`, `ReportMessage`, `ListReports` | [Messages](messages.md#message-api) |
 | `VoiceService` (`voice.proto`) | `GetVoiceStatus`, `JoinVoice`, `LeaveVoice`, `SetVoiceSelfState`, `MuteVoiceMember` | [Voice](voice.md#voice-api) |
-| `DeviceService` (`devices.proto`) | `RegisterDevice`, `ListDevices`, `RevokeDevice`, `ResetIdentity`, `CreateSessionChallenge`, `BindSession`, `GetKeyBackup`, `PutKeyBackup`, `StartDeviceLink`, `GetDeviceLinkOffer`, `ApproveDeviceLink`, `TakeDeviceLinkApproval` | [E2EE](e2ee.md#api) |
+| `DeviceService` (`devices.proto`) | `RegisterDevice`, `ListDevices`, `RevokeDevice`, `CreateSessionChallenge`, `BindSession`, the vault, authenticator, recovery and pairing calls (`GetSealedRoot`, `StartPairing` and `TakePairingApproval` are anonymous) | [E2EE](e2ee.md#api) |
 | `DeliveryService` (`delivery.proto`) | `CreateGroup`, `GetGroupState`, `SubmitCommit`, `PutGroupInfo`, `SyncGroup`, `GetGroupRoster`, `UploadKeyPackages`, `ClaimKeyPackages`, `GetKeyPackageCount`, `ListWelcomes`, `AckWelcomes`, `GetGroupGeneration`, `ResetGroup`, `ListGroupResets`, `BanFromGroup`, `UnbanFromGroup`, `ListGroupBans` | [E2EE](e2ee.md#api) |
 | `AttachmentService` (`attachments.proto`) | `GetAttachmentPolicy`, `CreateUpload`, `Upload` *(client stream)*, `GetUploadStatus`, `CompleteUpload`, `CancelUpload`, `Download` *(server stream)* | [Attachments](attachments.md#attachment-api) |
 | `NotificationService` (`notifications.proto`) | `GetNotificationState`, `MarkChannelRead`, `MarkServerRead`, `SetMute`, `RegisterPushTarget`, `UnregisterPushTarget` | [Notifications](notifications.md#notification-api) |
@@ -62,8 +62,8 @@ shape (unary, client, server and duplex streaming):
     (see [Rate limits](#rate-limits)).
 - A method marked `[AllowAnonymous]` skips this step. The interceptor reads the attribute from the
   endpoint metadata ASP.NET Core attaches to each gRPC method, so the marker sits on the override
-  itself. Eleven RPCs carry it: the handshake, the five password sign-in calls,
-  `BeginAuth`/`CompleteAuth` (signing in with a device key), and `GetSealedRoot`, `StartPairing` and
+  itself. Nine RPCs carry it: the handshake, `GetUserStatus` and `CheckUsername`,
+  `BeginAuth`/`CompleteAuth`/`RequestRecovery` (signing in with a device key), and `GetSealedRoot`, `StartPairing` and
   `TakePairingApproval` (recovering or pairing a device that has no account yet).
 
 ## Errors
@@ -121,14 +121,15 @@ Two limits apply, both answering `rate_limited` (`RESOURCE_EXHAUSTED`) with a `R
   - `messages`: `SendMessage`, `SendEncryptedMessage`, `DeleteMessage`, `ReportMessage`.
   - `uploads`: `CreateUpload` and `Upload`. A stream counts once, so resuming costs one call.
   - `changes`: creating, renaming and deleting channels; creating, updating, deleting, assigning and
-    unassigning roles; `ChangeUsername`, `ChangePassword`; and the member-removal and invite calls.
+    unassigning roles; `ChangeUsername`; and the member-removal and invite calls.
   - `default`: every other signed-in call (`EventService.Connect` counts once per stream).
 
   The message is "You are doing that too often. Wait N second(s) and try again."
 - **Anonymous calls, per address.** `RequestThrottle` allows 60 a minute per remote address across
-  `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot`, `StartPairing`, `Register`, `Login`,
-  `Rejoin`, `CheckUsername` and `GetUserStatus`. `GetServerInfo` (the handshake) is not counted, nor is
-  the polled `TakePairingApproval`.
+  `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot`, `StartPairing`,
+  `CheckUsername` and `GetUserStatus`. `GetServerInfo` (the handshake) is not counted, nor is
+  the polled `TakePairingApproval`. An IPv6 caller is counted by its /64 and an IPv4-mapped address as
+  IPv4 (`Security/CallerAddress`).
 
 The numbers are the `rateLimits` section of [`raindrop.json`](configuration.md#ratelimits).
 
@@ -208,7 +209,7 @@ react to what happens on the server. See [Events](events.md).
 
 ### `AddRaindropUsers(configure?)`
 
-Registers `UserOptions`, `TimeProvider.System`, `IPasswordHasher` (`Pbkdf2PasswordHasher`),
+Registers `UserOptions`, `TimeProvider.System`, `IPasswordHasher` (`Pbkdf2PasswordHasher`, used only by the owner dashboard's own sign-in),
 `ISessionStore` (`InMemorySessionStore`), `UserService`, and `RetentionCleanupService` and
 `SessionSweepService` as hosted services. See [Users](users.md).
 

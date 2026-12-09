@@ -49,8 +49,8 @@ address is kept and the allowlist works as on a bare machine.
 
 ## Signing in
 
-The dashboard has **one account of its own** — a username and password, not a Raindrop account: most
-owners' Raindrop accounts have no password since clients sign in with a device key, and the dashboard
+The dashboard has **one account of its own** — a username and password, not a Raindrop account: Raindrop accounts have
+no passwords, since clients sign in with a device key, and the dashboard
 has to keep working for an owner who lost every device.
 
 - **First setup.** With no account file, a code like `XXXX-XXXX-XXXX` (12 characters from an alphabet
@@ -58,15 +58,15 @@ has to keep working for an owner who lost every device.
   username and password (12+ characters). Whoever cannot read the server's output cannot claim the
   dashboard, however they reached the port. A restart makes a new code; using it ends it.
 - **The account file** (`dashboard.credentialsPath`, `dashboard-account.json` beside the executable;
-  `/app/data/dashboard-account.json` in Docker) holds the username and a PBKDF2 hash in the same
-  `pbkdf2-sha256$…` format as Raindrop passwords. Written atomically and mode `0600`. It is not in the
+  `/app/data/dashboard-account.json` in Docker) holds the username and a PBKDF2 hash in the
+  `pbkdf2-sha256$…` format of `Pbkdf2PasswordHasher` (the one thing it is still used for). Written atomically and mode `0600`. It is not in the
   database, so `database.wipeOnStartup` leaves it alone. One that cannot be read stops the server at
   start (a startup check) rather than refusing every sign-in.
 - **Sessions** are in memory, as Raindrop's are: a restart signs the browser out. A random 256-bit token
   in a `__Host-raindrop-dashboard` cookie (`Secure`, `HttpOnly`, `SameSite=Strict`), ending after
   `sessionIdleMinutes` (30) idle or 12 hours in all. At most 32 browsers; the oldest makes room.
 - **Throttled.** Setup, sign-in and password change are limited to 10 attempts a minute per address
-  (`RequestThrottle.PerMinute`), which also bounds the CPU a password guesser can make PBKDF2 spend. A
+  (`RequestThrottle.PerMinute`; an IPv6 address counts as its /64, as for the anonymous gRPC calls), which also bounds the CPU a password guesser can make PBKDF2 spend. A
   wrong username takes as long to refuse as a wrong password. A refusal is a 429 with a `Retry-After`
   header (seconds).
 - **Forgot the password?** `dashboard-reset` in the console (after a `yes`) deletes the account file,
@@ -158,7 +158,7 @@ it has run, CPU used against its limit, memory against its limit, processes, and
 ## Recovering an account
 
 The page's face of the console's `reclaim` ([E2EE](e2ee.md#reclaiming-an-account)), for a member who
-lost every device, their recovery words and any backup. Nothing new underneath: it issues the same
+lost every device and their recovery words. Nothing new underneath: it issues the same
 one-time `RDC1-<account id>-<secret>` claim code that the member's new identity redeems when it joins.
 
 1. The member gives the owner their **username or account id** (with or without an `@`).

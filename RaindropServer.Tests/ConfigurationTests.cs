@@ -643,14 +643,6 @@ public class ComponentOptionsTests
     }
 
     [Fact]
-    public void A_password_no_password_could_satisfy_is_an_error()
-    {
-        var report = Check(new UserOptions { MinimumPasswordLength = 300, MaximumPasswordLength = 256 }.Validate);
-
-        Assert.True(report.HasErrors);
-    }
-
-    [Fact]
     public void Wiping_the_database_on_startup_is_allowed_but_said_out_loud()
     {
         var report = Check(new DatabaseOptions
