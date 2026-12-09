@@ -53,8 +53,9 @@ each channel's MLS group through this delivery service. See
 
 ### Chat
 - **Threads and pinned messages.** Neither exists in the schema or the API.
-- **Search.** The server cannot search encrypted messages, since it cannot read them. Search is planned on
-  the device, over the messages it has decrypted.
+- **Server-side search.** The server cannot search encrypted messages, since it cannot read them, so it
+  will not. Search is built in the client, on the device, over the messages it has decrypted; the server
+  has no part in it. [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#searching)
 - **Direct messages.** Every conversation is a channel on a server.
 - **Per-channel permission overrides.** Permissions are resolved server-wide;
   `RolePermissionResolver` is the single seam where overrides would go, and nothing outside it would
