@@ -245,10 +245,11 @@ internal sealed class RelationalTextMessageStore : RelationalStore, ITextMessage
 
     public async Task<int> PurgePlaintextAsync(CancellationToken cancellationToken)
     {
-        // What was said about them goes with them.
-        await ExecuteAsync(
-            $"DELETE FROM {RelationalMessageUpdateStore.Table} WHERE message_id IN (SELECT message_id FROM {Table})",
-            _ => { }, cancellationToken);
+        // What was said about them goes with them, and so do their pins.
+        foreach (var related in new[] { RelationalMessageUpdateStore.Table, RelationalMessagePinStore.Table })
+            await ExecuteAsync(
+                $"DELETE FROM {related} WHERE message_id IN (SELECT message_id FROM {Table})",
+                _ => { }, cancellationToken);
 
         return await ExecuteAsync($"DELETE FROM {Table}", _ => { }, cancellationToken);
     }

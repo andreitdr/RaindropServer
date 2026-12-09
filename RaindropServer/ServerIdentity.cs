@@ -118,4 +118,15 @@ public sealed record ServerIdentity(
     /// Advertised when members can say they are writing (<c>TextChannelService.NotifyTyping</c>).
     /// </summary>
     public const string TypingCapability = "typing.v1";
+
+    /// <summary>
+    /// Advertised when messages can be pinned to their channel (<c>TextChannelService.PinMessage</c>).
+    /// </summary>
+    public const string PinsCapability = "messages.pins.v1";
+
+    /// <summary>
+    /// Advertised when channels have topics and can be put in order and in categories
+    /// (<c>ChannelService.ArrangeChannels</c> and the calls beside it).
+    /// </summary>
+    public const string ChannelLayoutCapability = "channels.layout.v1";
 }

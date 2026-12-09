@@ -137,6 +137,12 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
     public IMessageUpdateStore CreateMessageUpdateStore(DatabaseOptions options) =>
         new RelationalMessageUpdateStore(this, options.ConnectionString);
 
+    public IMessagePinStore CreateMessagePinStore(DatabaseOptions options) =>
+        new RelationalMessagePinStore(this, options.ConnectionString);
+
+    public IChannelLayoutStore CreateChannelLayoutStore(DatabaseOptions options) =>
+        new RelationalChannelLayoutStore(this, options.ConnectionString);
+
     /// <inheritdoc />
     public IAttachmentStore CreateAttachmentStore(DatabaseOptions options) =>
         new RelationalAttachmentStore(this, options.ConnectionString);
@@ -217,7 +223,9 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
         RelationalServerBanStore.Table,
         RelationalInviteStore.Table,
         RelationalInviteStore.UsesTable,
-        RelationalMessageUpdateStore.Table
+        RelationalMessageUpdateStore.Table,
+        RelationalMessagePinStore.Table,
+        RelationalChannelLayoutStore.Table
     ];
 
     /// <inheritdoc />

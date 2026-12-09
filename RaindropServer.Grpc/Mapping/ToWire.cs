@@ -89,14 +89,46 @@ internal static class ToWire
 
     // ── Channels ─────────────────────────────────────────────────────────────
 
-    public static Proto.Channel ToProto(this ChannelSummary channel) => new()
+    public static Proto.Channel ToProto(this ChannelSummary channel)
     {
-        ChannelId = Text(channel.ChannelId),
-        Type = channel.Type,
-        Name = channel.Name,
-        CreatedBy = Text(channel.CreatedBy),
-        CreatedAt = Time(channel.CreatedAtUtc),
-        YourPermissions = { channel.YourPermissions }
+        var wire = new Proto.Channel
+        {
+            ChannelId = Text(channel.ChannelId),
+            Type = channel.Type,
+            Name = channel.Name,
+            CreatedBy = Text(channel.CreatedBy),
+            CreatedAt = Time(channel.CreatedAtUtc),
+            YourPermissions = { channel.YourPermissions },
+            Position = channel.Position
+        };
+
+        if (channel.CategoryId is { } category)
+            wire.CategoryId = Text(category);
+        if (channel.Topic is { } topic)
+            wire.Topic = topic;
+
+        return wire;
+    }
+
+    public static Proto.ChannelCategory ToProto(this ChannelCategoryRecord category) => new()
+    {
+        CategoryId = Text(category.CategoryId),
+        Name = category.Name,
+        Position = category.Position
+    };
+
+    public static Proto.ChannelPlacement ToProto(this ChannelPlacement placement)
+    {
+        var wire = new Proto.ChannelPlacement { ChannelId = Text(placement.ChannelId), Position = placement.Position };
+        if (placement.CategoryId is { } category)
+            wire.CategoryId = Text(category);
+        return wire;
+    }
+
+    public static Proto.ChannelLayout ToProto(this ChannelLayout layout) => new()
+    {
+        Categories = { layout.Categories.Select(category => category.ToProto()) },
+        Channels = { layout.Channels.Select(placement => placement.ToProto()) }
     };
 
     // ── Text ─────────────────────────────────────────────────────────────────
@@ -142,6 +174,14 @@ internal static class ToWire
         Ciphertext = Bytes(update.Ciphertext),
         Epoch = update.Epoch,
         SenderDeviceId = Text(update.SenderDeviceId)
+    };
+
+    public static Proto.MessagePin ToProto(this MessagePinRecord pin) => new()
+    {
+        MessageId = Text(pin.MessageId),
+        ChannelId = Text(pin.ChannelId),
+        PinnedBy = Text(pin.PinnedBy),
+        PinnedAt = Time(pin.PinnedAtUtc)
     };
 
     public static Proto.MessageAttachment ToProto(this MessageAttachment attachment)

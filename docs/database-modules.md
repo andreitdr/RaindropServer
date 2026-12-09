@@ -118,7 +118,10 @@ read), `raindrop_message_reports` (reported encrypted messages, with the text th
 `raindrop_read_markers`, `raindrop_notification_mutes` and `raindrop_push_targets`, and, created by the first real
 [migrations](#schema-migrations) rather than the baseline, `raindrop_server_bans` and `raindrop_invites` and
 `raindrop_invite_uses` ([kick, ban and invites](members.md#removing-members-kick-and-ban)) and
-`raindrop_message_updates` ([edits and reactions](messages.md#edits-reactions-and-replies)).
+`raindrop_message_updates` ([edits and reactions](messages.md#edits-reactions-and-replies)),
+`raindrop_message_pins` ([pinned messages](messages.md#pinned-messages)) and `raindrop_channel_categories`
+([categories](channels.md#order-categories-and-topics); the same migration adds `sort_order`, `category_id` and
+`topic` columns to `raindrop_channels`).
 
 `CreateDeviceStore`, `CreateKeyBackupStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
@@ -223,7 +226,8 @@ now on is a numbered migration in
 SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (default `true`; return
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
-enforces it). `All` holds `0001_server_bans`, `0002_invites` and `0003_message_updates` so far. A migration that creates a table must also have that table in
+enforces it). `All` holds `0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins` and
+`0005_channel_layout` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -238,8 +242,13 @@ fails otherwise.
 - `0003_message_updates` creates `raindrop_message_updates(update_id PK, message_id, channel_id, author_id,
   device_id, epoch, ciphertext, sent_at)`, with indexes on `(message_id, sent_at)` and
   `(channel_id, sent_at, update_id)`: one row per edit or reaction, which the server cannot tell apart.
+- `0004_message_pins` creates `raindrop_message_pins(message_id PK, channel_id, pinned_by, pinned_at)`, with an
+  index on `(channel_id, pinned_at)`: one row per pinned message.
+- `0005_channel_layout` adds `sort_order` (default 0), `category_id` and `topic` to `raindrop_channels`, and
+  creates `raindrop_channel_categories(category_id PK, name, sort_order, created_at)`.
 
-`IDatabaseDriver` gained `CreateServerBanStore`, `CreateInviteStore` and `CreateMessageUpdateStore` (`IServerBanStore`, `IInviteStore`, `IMessageUpdateStore`), with
+`IDatabaseDriver` also gained `CreateMessagePinStore` and `CreateChannelLayoutStore` (`IMessagePinStore`,
+`IChannelLayoutStore`; `RelationalMessagePinStore`, `RelationalChannelLayoutStore`). It gained `CreateServerBanStore`, `CreateInviteStore` and `CreateMessageUpdateStore` (`IServerBanStore`, `IInviteStore`, `IMessageUpdateStore`), with
 the same refusing defaults as `CreateDeviceStore`, so an older third-party driver loads and fails only when
 moderation or message updates are used. `RelationalDatabaseDriver` implements them (`RelationalServerBanStore`,
 `RelationalInviteStore`) and `AddRaindropDatabase` registers them; a driver deriving from it needs nothing more,

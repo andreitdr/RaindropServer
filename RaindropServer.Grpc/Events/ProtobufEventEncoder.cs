@@ -60,10 +60,19 @@ public sealed class ProtobufEventEncoder : IEventEncoder
         {
             Typing = new Proto.TypingEvent { ChannelId = Text(typing.ChannelId), UserId = Text(typing.UserId) }
         },
+        (MessagePinService.PinsUpdated, PinsEvent pins) => new()
+        {
+            PinsUpdated = new Proto.PinsEvent
+            {
+                ChannelId = Text(pins.ChannelId), Pins = { pins.Pins.Select(pin => pin.ToProto()) }
+            }
+        },
         (MessageReportService.MessageReported, MessageReportSummary report) => new() { MessageReported = report.ToProto() },
 
         (ServerEventTypes.ChannelCreated, ChannelSummary channel) => new() { ChannelCreated = channel.ToProto() },
         (ServerEventTypes.ChannelRenamed, ChannelSummary channel) => new() { ChannelRenamed = channel.ToProto() },
+        (ChannelLayoutService.ChannelUpdated, ChannelSummary channel) => new() { ChannelUpdated = channel.ToProto() },
+        (ChannelLayoutService.LayoutUpdated, ChannelLayout layout) => new() { ChannelLayout = layout.ToProto() },
         (ServerEventTypes.ChannelDeleted, ChannelDeletedEvent deleted) =>
             new() { ChannelDeleted = new Proto.ChannelDeletedEvent { ChannelId = Text(deleted.ChannelId) } },
 

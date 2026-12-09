@@ -75,6 +75,10 @@ They cover:
 - message updates (`MessageUpdateTests.cs`): sending, limits, deletion with the message, listing, reporting
   an edit and history paging by size
 - typing (`TypingTests.cs`): who may say it, who hears it, the one-per-second limit and the gRPC event
+- pinned messages (`MessagePinTests.cs`): who may pin, the limit of 50, unpinning with the message or its
+  channel, and the `pins.updated` event
+- channel order, categories and topics (`ChannelLayoutTests.cs`): the order `ListChannels` gives, topic and
+  category rules, arranging, and the per-recipient `channel.layout` event
 - schema migrations (`MigrationTests.cs`, SQLite only, a private temp file per test, because the shared
   Postgres/SQL Server test databases would record made-up versions): the runner, the ledger, rollback,
   the newer-than-this-build refusal, and that every table a migration creates is one a reset drops
@@ -392,6 +396,12 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   `SendMessages` and `typing.v1` (`TypingCapability`, always advertised). Nothing stored; at most one per
   member per second is passed on, the rest ignored. Mentions are client-side: the payload carries them, the
   server never learns who is mentioned.
+- **Pinned messages** (`Channels/Text/MessagePins.cs`, [`docs/messages.md`](docs/messages.md#pinned-messages)):
+  `PinMessage`, `UnpinMessage` and `ListPins`, capability `messages.pins.v1` (`PinsCapability`, always
+  advertised). Pinning needs `ManageMessages`; at most 50 per channel (`too_many_pins`). The server sees
+  which message is pinned, never what it says. Stored in `raindrop_message_pins` (migration 0004); deleting a
+  message or channel removes pins (`MessagePinDeletionListener`), as does `purge-plaintext`. Every change
+  sends `pins.updated` with all of the channel's pins. Pin and unpin use the `messages` rate-limit class.
 - **Attachments** (`RaindropServer/Attachments/`, full reference [`docs/attachments.md`](docs/attachments.md)):
   files are encrypted by the sender under a per-file key (the Rust core's chunked `raindrop/attachment/v1`
   format), streamed up as ciphertext (`Upload`, a client stream of 256 KiB frames the service writes in
@@ -649,6 +659,18 @@ cycle (`ChannelAudience.For` is the static a module uses for its events' audienc
 Channel names are unique per server, on a lower-cased `name_normalized` column with a unique index,
 so `#general` means one place to everybody. Same rule, same reasoning, and nearly the same policy
 class as usernames.
+
+**Order, categories and topics** (`Channels/ChannelLayout.cs`, `ChannelLayoutService`; full reference
+[`docs/channels.md`](docs/channels.md#order-categories-and-topics)): capability `channels.layout.v1`
+(`ChannelLayoutCapability`, always advertised). `ListChannels` gives channels in no category first, then each
+category's in the categories' order, each by position then name, plus every category; a new channel goes at
+the end of those in no category. Topics are at most 1024 characters, control characters turned into spaces;
+categories at most 50, names 1 to 64 characters; `ArrangeChannels` takes at most 500 placements of each
+kind, positions 0 to 100000. `SetChannelTopic`, `ArrangeChannels` and the three category calls all need
+`RenameChannels` server-wide (no new permission) and use the `changes` rate-limit class. Topics and category
+names are readable by the server, like channel names. A topic change sends `channel.updated`; anything else
+sends `channel.layout`, per recipient. `RelationalChannelStore.UpdateAsync` writes the name and topic only;
+`IChannelLayoutStore` writes order and category.
 
 #### Messages
 
@@ -908,13 +930,14 @@ authenticator code), and the delivery service's
 encrypted files; the bytes live in `IAttachmentStorage`), and for notifications `raindrop_read_markers`,
 `raindrop_notification_mutes` and `raindrop_push_targets` — everything after the first five added as new
 tables, so existing databases gain them without an `ALTER`. The first real migrations add `raindrop_server_bans` (0001),
-`raindrop_invites` and `raindrop_invite_uses` (0002), `raindrop_message_updates` (0003).
+`raindrop_invites` and `raindrop_invite_uses` (0002), `raindrop_message_updates` (0003), `raindrop_message_pins` (0004),
+`raindrop_channel_categories` plus `sort_order`, `category_id` and `topic` columns on `raindrop_channels` (0005).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
 is a numbered `SchemaMigration` in `RaindropServer/Data/Migrations/` (listed in `SchemaMigrations.All`,
 numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migrations`. `All` holds
-`0001_server_bans`, `0002_invites` and `0003_message_updates` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins` and `0005_channel_layout` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded

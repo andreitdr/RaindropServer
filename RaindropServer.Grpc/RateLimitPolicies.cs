@@ -18,6 +18,8 @@ public static class RateLimitPolicies
         ["/raindrop.v1.TextChannelService/DeleteMessageUpdate"] = RateLimitOptions.MessagesPolicy,
         ["/raindrop.v1.TextChannelService/DeleteMessage"] = RateLimitOptions.MessagesPolicy,
         ["/raindrop.v1.TextChannelService/ReportMessage"] = RateLimitOptions.MessagesPolicy,
+        ["/raindrop.v1.TextChannelService/PinMessage"] = RateLimitOptions.MessagesPolicy,
+        ["/raindrop.v1.TextChannelService/UnpinMessage"] = RateLimitOptions.MessagesPolicy,
 
         // Uploads: a stream counts once however many frames it carries, so a resume costs one call.
         ["/raindrop.v1.AttachmentService/CreateUpload"] = RateLimitOptions.UploadsPolicy,
@@ -27,6 +29,11 @@ public static class RateLimitPolicies
         ["/raindrop.v1.ChannelService/CreateChannel"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.ChannelService/RenameChannel"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.ChannelService/DeleteChannel"] = RateLimitOptions.ChangesPolicy,
+        ["/raindrop.v1.ChannelService/SetChannelTopic"] = RateLimitOptions.ChangesPolicy,
+        ["/raindrop.v1.ChannelService/ArrangeChannels"] = RateLimitOptions.ChangesPolicy,
+        ["/raindrop.v1.ChannelService/CreateCategory"] = RateLimitOptions.ChangesPolicy,
+        ["/raindrop.v1.ChannelService/RenameCategory"] = RateLimitOptions.ChangesPolicy,
+        ["/raindrop.v1.ChannelService/DeleteCategory"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.RoleService/CreateRole"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.RoleService/UpdateRole"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.RoleService/DeleteRole"] = RateLimitOptions.ChangesPolicy,

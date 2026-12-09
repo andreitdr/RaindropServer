@@ -13,17 +13,18 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
     /// <summary>The table name, shared by the DDL in each driver.</summary>
     public const string Table = "raindrop_channels";
 
-    private const string Columns = "channel_id, channel_type, name, name_normalized, created_by, created_at";
+    private const string Columns =
+        "channel_id, channel_type, name, name_normalized, created_by, created_at, sort_order, category_id, topic";
 
     private const string SelectSql = $"SELECT {Columns} FROM {Table}";
 
     private const string InsertSql =
         $"INSERT INTO {Table} ({Columns}) VALUES " +
-        "(@channel_id, @channel_type, @name, @name_normalized, @created_by, @created_at)";
+        "(@channel_id, @channel_type, @name, @name_normalized, @created_by, @created_at, @sort_order, @category_id, @topic)";
 
     private const string UpdateSql =
-        $"UPDATE {Table} SET channel_type = @channel_type, name = @name, name_normalized = @name_normalized, " +
-        "created_by = @created_by, created_at = @created_at WHERE channel_id = @channel_id";
+        $"UPDATE {Table} SET name = @name, name_normalized = @name_normalized, topic = @topic " +
+        "WHERE channel_id = @channel_id";
 
     public RelationalChannelStore(RelationalDatabaseDriver driver, string connectionString)
         : base(driver, connectionString)
@@ -43,7 +44,7 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
             cancellationToken);
 
     public Task<IReadOnlyList<ChannelRecord>> ListAsync(CancellationToken cancellationToken) =>
-        ReadManyAsync($"{SelectSql} ORDER BY name_normalized", _ => { }, Read, cancellationToken);
+        ReadManyAsync($"{SelectSql} ORDER BY sort_order, name_normalized", _ => { }, Read, cancellationToken);
 
     public async Task InsertAsync(ChannelRecord channel, CancellationToken cancellationToken)
     {
@@ -99,7 +100,10 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
         Name = reader.GetString(2),
         NameNormalized = reader.GetString(3),
         CreatedBy = Guid.Parse(reader.GetString(4)),
-        CreatedAtUtc = Driver.ReadTimestamp(reader, 5)
+        CreatedAtUtc = Driver.ReadTimestamp(reader, 5),
+        Position = reader.GetInt32(6),
+        CategoryId = reader.IsDBNull(7) ? null : Guid.Parse(reader.GetString(7)),
+        Topic = reader.IsDBNull(8) ? null : reader.GetString(8)
     };
 
     private void Bind(DbCommand command, ChannelRecord channel)
@@ -110,6 +114,9 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
         AddValue(command, "@name_normalized", channel.NameNormalized);
         AddValue(command, "@created_by", channel.CreatedBy.ToString());
         AddTimestamp(command, "@created_at", channel.CreatedAtUtc);
+        AddValue(command, "@sort_order", channel.Position);
+        AddValue(command, "@category_id", channel.CategoryId?.ToString());
+        AddValue(command, "@topic", channel.Topic);
     }
 
     /// <summary>

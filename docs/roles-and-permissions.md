@@ -33,10 +33,10 @@ name, not as that number (see [Storage](#storage)). The permissions today:
 | `Speak` | `speak` | Talk in voice channels (without it, a member joins as a listener) |
 | `Video` | `video` | Turn their camera on in voice channels. Separate from `speak`, so a member can be heard without being seen; the media server refuses their camera without it |
 | `ScreenShare` | `screen_share` | Share a screen or a window in voice channels. Separate from `video`; the media server refuses their share without it, and a window's sound additionally needs them to be able to speak |
-| `ManageMessages` | `manage_messages` | Delete other members' messages |
+| `ManageMessages` | `manage_messages` | Delete other members' messages, and pin and unpin messages |
 | `MuteMembers` | `mute_members` | Mute other members in voice channels, for everyone — checked server-wide, never per channel |
 | `CreateChannels` | `create_channels` | Create new channels on this server |
-| `RenameChannels` | `rename_channels` | Rename existing channels |
+| `RenameChannels` | `rename_channels` | Rename channels, set their topics, and arrange them in order and in categories |
 | `DeleteChannels` | `delete_channels` | Delete channels, and everything inside them. Also what makes somebody a manager of a channel's end-to-end encrypted group: reset it without a report, read who reset it and whose commit broke it, and ban a device or account from it ([E2EE](e2ee.md#recovering-a-broken-group)) |
 | `ManageRoles` | `manage_roles` | Create roles and hand them out to members |
 | `KickMembers` | `kick_members` | Kick a member off the server for a while, and lift a kick (category `moderation`). Not a default member permission. See [Members](members.md#removing-members-kick-and-ban) |

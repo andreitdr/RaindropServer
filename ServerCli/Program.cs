@@ -185,7 +185,8 @@ services.AddSingleton(new ServerIdentity(
         // Only while the owner has notifications on: a client that does not see it shows no unread
         // dots and offers no mute, and never asks.
         .. config.Notifications.Enabled ? [ServerIdentity.NotificationsCapability] : Array.Empty<string>(),
-        ServerIdentity.HistoryAroundCapability, ServerIdentity.MessageUpdatesCapability, ServerIdentity.TypingCapability
+        ServerIdentity.HistoryAroundCapability, ServerIdentity.MessageUpdatesCapability, ServerIdentity.TypingCapability,
+        ServerIdentity.PinsCapability, ServerIdentity.ChannelLayoutCapability
     ]
 });
 var identityFingerprint = ServerCertificate.FormatFingerprint(SHA256.HashData(identityKey.PublicKey));

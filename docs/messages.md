@@ -136,6 +136,24 @@ as true for a few seconds each time. It is a unary call, not a frame on the even
 actions stay unary and an older server ends a stream that sends it a frame it does not know. At most one
 call per member per second is passed on; closer ones are ignored, not refused.
 
+## Pinned messages
+
+A moderator can pin a message to its channel, so that everyone can find it again. `PinMessage(message_id)`
+and `UnpinMessage(message_id)` need `ManageMessages` in the channel and the capability `messages.pins.v1`
+(always advertised). `ListPins(channel_id)` needs only that the caller can see the channel, and returns the
+pins most recently pinned first, each with its message as history gives it.
+
+- **The server sees which message is pinned, never what it says.** A pin is a row in `raindrop_message_pins`
+  (message, channel, who pinned it, when). The message stays as encrypted as before, so a client decrypts the
+  pinned messages itself.
+- **At most 50 pins per channel.** The 51st is refused with `too_many_pins`. Pinning a message that is
+  already pinned changes nothing and returns the pin it has; unpinning one that is not pinned is not an
+  error (`changed` is false).
+- **Deletion.** Deleting a message unpins it, and deleting its channel removes the channel's pins
+  (`MessagePinDeletionListener`). `ServerCli purge-plaintext` removes pins along with the messages it deletes.
+- **Events.** Every change sends `pins.updated` with all of the channel's pins, to everyone who can see it.
+  `PinMessage` and `UnpinMessage` share the `messages` rate-limit class.
+
 ## Deletion is a tombstone
 
 **Deleting a message keeps the row.** The text is nulled and `deleted_at`/`deleted_by` are set, so the
@@ -258,6 +276,9 @@ All authenticated. `raindrop.v1.TextChannelService`:
 | `DeleteMessageUpdate` | Take an update back: your own always, anyone else's with `ManageMessages`; `changed` |
 | `ListMessageUpdates` | A channel's updates by time, newest page first, for a device that was away |
 | `NotifyTyping` | Say you are writing in the channel (`channel_id`) — needs `SendMessages` and `typing.v1`; nothing stored, see [Typing](#typing) |
+| `PinMessage` | Pin a message to its channel (`message_id`) — needs `ManageMessages` and `messages.pins.v1`; at most 50 per channel, see [Pinned messages](#pinned-messages) |
+| `UnpinMessage` | Unpin it; `changed` says whether it was pinned — needs `ManageMessages` |
+| `ListPins` | A channel's pins, most recently pinned first, each with its message |
 | `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one — and `update_id` when the text is an edit's |
 | `ListReports` | A channel's reports, newest first — needs `ManageMessages` there |
 
@@ -286,7 +307,7 @@ On top of the [channel error codes](channels.md#error-codes): `invalid_message`,
 `message_too_long`, `message_not_found`, `invalid_cursor`, and for encryption `encryption_required`,
 `device_required`, `invalid_mls_message`, `wrong_group`, `group_not_found`, `stale_epoch`, and for
 reports `not_encrypted`, `invalid_attestation`, `invalid_reason`, and for updates `too_many_updates` and
-`update_not_found`. A message carrying files can also
+`update_not_found`, and for pins `too_many_pins`. A message carrying files can also
 be refused with the [attachment error codes](attachments.md#api) (`attachments_disabled`,
 `too_many_attachments`, `attachment_not_found`, `attachment_already_sent`, `upload_incomplete`,
 `invalid_attachment`).

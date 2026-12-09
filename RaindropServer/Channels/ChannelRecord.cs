@@ -27,4 +27,16 @@ public sealed record ChannelRecord
 
     /// <summary>When the channel was created.</summary>
     public required DateTime CreatedAtUtc { get; init; }
+
+    /// <summary>
+    /// Its place among the channels of its category (or of those in none), lowest first; ties go by name.
+    /// Changed only by <see cref="IChannelLayoutStore.ArrangeAsync"/>.
+    /// </summary>
+    public int Position { get; init; }
+
+    /// <summary>The category it is in, or null for none. Changed only through <see cref="IChannelLayoutStore"/>.</summary>
+    public Guid? CategoryId { get; init; }
+
+    /// <summary>What the channel is about, or null for nothing said. Readable by the server, like the name.</summary>
+    public string? Topic { get; init; }
 }

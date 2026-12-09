@@ -252,6 +252,14 @@ public sealed class TextChannelService
             + (message.Content is { } content ? Encoding.UTF8.GetByteCount(content) : 0)
             + updates[message.MessageId].Sum(MessageUpdateService.SizeOf)), bytes);
 
+    /// <summary>
+    /// <paramref name="messages"/> as history gives them, with their files and updates, for a service that
+    /// hands out messages it found some other way (pins).
+    /// </summary>
+    internal async Task<List<ChannelMessage>> DescribeAsync(
+        IReadOnlyList<TextMessageRecord> messages, CancellationToken cancellationToken) =>
+        await DescribeAsync(messages, await UpdatesAsync(messages, cancellationToken), cancellationToken);
+
     /// <summary>The messages as a client sees them, with their files and updates.</summary>
     private async Task<List<ChannelMessage>> DescribeAsync(
         IReadOnlyList<TextMessageRecord> messages,

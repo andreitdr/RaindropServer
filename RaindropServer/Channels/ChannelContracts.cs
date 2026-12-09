@@ -14,13 +14,19 @@ namespace RaindropServer.Channels;
 /// <param name="YourPermissions">
 /// What the calling member may do here, as <see cref="Roles.PermissionNames"/> values.
 /// </param>
+/// <param name="Position">Its place in its category; see <see cref="ChannelRecord.Position"/>.</param>
+/// <param name="CategoryId">The category it is in, or null.</param>
+/// <param name="Topic">What it is about, or null.</param>
 public record ChannelSummary(
     Guid ChannelId,
     string Type,
     string Name,
     Guid CreatedBy,
     DateTime CreatedAtUtc,
-    IReadOnlyList<string> YourPermissions);
+    IReadOnlyList<string> YourPermissions,
+    int Position = 0,
+    Guid? CategoryId = null,
+    string? Topic = null);
 
 // ── Requests ─────────────────────────────────────────────────────────────────
 
@@ -37,8 +43,13 @@ public record RenameChannelRequest(Guid ChannelId, string Name);
 
 // ── Responses ────────────────────────────────────────────────────────────────
 
-/// <param name="Channels">Every channel the caller may see, ordered by name.</param>
-public record ChannelListResponse(IReadOnlyList<ChannelSummary> Channels);
+/// <param name="Channels">
+/// Every channel the caller may see: those in no category first, then each category's in the categories'
+/// order; within each, by position, then name.
+/// </param>
+/// <param name="Categories">Every category, in order.</param>
+public record ChannelListResponse(
+    IReadOnlyList<ChannelSummary> Channels, IReadOnlyList<ChannelCategoryRecord>? Categories = null);
 
 /// <param name="ChannelId">The channel that was deleted.</param>
 /// <param name="Message">A human-readable summary of what went with it.</param>

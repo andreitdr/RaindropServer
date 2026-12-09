@@ -12,13 +12,20 @@ public interface IChannelStore
     /// <summary>Finds a channel by its normalized (lower-cased) name, or null when the name is unclaimed.</summary>
     Task<ChannelRecord?> FindByNameAsync(string nameNormalized, CancellationToken cancellationToken);
 
-    /// <summary>Every channel on this server, ordered by name. Filtering by who may see them is the caller's job.</summary>
+    /// <summary>
+    /// Every channel on this server, ordered by position, then name. Filtering by who may see them is the
+    /// caller's job.
+    /// </summary>
     Task<IReadOnlyList<ChannelRecord>> ListAsync(CancellationToken cancellationToken);
 
     /// <summary>Inserts a brand-new channel row.</summary>
     Task InsertAsync(ChannelRecord channel, CancellationToken cancellationToken);
 
-    /// <summary>Overwrites every mutable column of an existing row, matched on <see cref="ChannelRecord.ChannelId"/>.</summary>
+    /// <summary>
+    /// Overwrites the name and topic of an existing row, matched on <see cref="ChannelRecord.ChannelId"/>. Where
+    /// a channel sits is left alone: that is <see cref="IChannelLayoutStore.ArrangeAsync"/>'s, so a rename
+    /// cannot put back a place somebody has just changed.
+    /// </summary>
     Task UpdateAsync(ChannelRecord channel, CancellationToken cancellationToken);
 
     /// <summary>

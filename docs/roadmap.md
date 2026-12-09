@@ -22,6 +22,8 @@ useful end to end:
 | Roles | Role CRUD, assignment, the 14-permission catalogue, built-in `everyone`/`owner`, permission rollouts, the in-memory permission cache | [Roles & permissions](roles-and-permissions.md) |
 | Channels | Text and voice channels, create/rename/delete, `IChannelModule` dispatch, name policy | [Channels](channels.md) |
 | Messages | Send, history paging by cursor, deletion with tombstones, moderator deletion, archived copies | [Messages](messages.md) |
+| Pinned messages | `PinMessage`, `UnpinMessage` and `ListPins` (capability `messages.pins.v1`): a moderator (`manage_messages`) pins up to 50 messages per channel; the server sees which message is pinned, never what it says. Deleting a message unpins it | [Messages](messages.md#pinned-messages) |
+| Channel order, categories and topics | Channels in an order the server keeps, up to 50 categories, and a topic of up to 1024 characters per channel, all changed with `rename_channels` (capability `channels.layout.v1`) | [Channels](channels.md#order-categories-and-topics) |
 | Edits, reactions and replies | Encrypted message updates the server stores apart from messages and cannot tell apart (`SendMessageUpdate`, `DeleteMessageUpdate`, `ListMessageUpdates`, `messages.updates.v1`), with per-message limits; replies are an ordinary message with a target inside the encryption. History pages are also cut by size | [Messages](messages.md#edits-reactions-and-replies) |
 | Encrypted messages | `SendEncryptedMessage` for MLS ciphertext, plus the report path that proves a reported message's text with the author's attestation | [Messages](messages.md#reporting-an-encrypted-message) |
 | Attachments | Streamed, resumable uploads and downloads, owner-set size/type rules, local-folder storage, orphan cleanup, encrypted thumbnails, cancel | [Attachments](attachments.md) |
@@ -38,7 +40,7 @@ useful end to end:
 | Transport | TLS always (no plain-HTTP mode), self-signed by default, fingerprint pinning, a P-256 server identity key | [Transport security](transport-security.md) |
 | Configuration | `raindrop.json`, `RAINDROP_*` overrides, startup checks, the owner console | [Configuration](configuration.md) |
 | Deployment | Docker image, Compose stack with Postgres/SQL Server and LiveKit, `deploy.sh` over SSH with backups, rollback, a remembered target (`deploy.local.env`), a server setup step and a `ServerCli check` before the swap | [Local development & Docker](local-development-and-docker.md), [Deployment](deployment.md) |
-| Schema migrations | A frozen baseline (`EnsureSchemaAsync`) plus numbered migrations recorded in a ledger table, each in its own transaction, a refusal to start on a database newer than the build, and `ServerCli migrate --script` to print pending SQL (migrations 1 to 3: the ban, invite and message-update tables) | [Database modules](database-modules.md#schema-migrations) |
+| Schema migrations | A frozen baseline (`EnsureSchemaAsync`) plus numbered migrations recorded in a ledger table, each in its own transaction, a refusal to start on a database newer than the build, and `ServerCli migrate --script` to print pending SQL (migrations 1 to 5: the ban, invite, message-update, pin and channel-layout tables) | [Database modules](database-modules.md#schema-migrations) |
 | Kick, ban and invites | Server-level removal of a member (`kick_members`, `ban_members`): a kick for up to `users.maximumKickDays`, a ban until lifted, both ending the member's streams (`removed_from_server`) and committing them out of every channel's group; invite codes (`create_invites`) and an invite-only mode (`users.registration`), behind an `IAdmissionPolicy` seam; console commands and a dashboard card. Known limit: someone banned can make a new identity, which on an invite-only server needs a new invite | [Members](members.md#removing-members-kick-and-ban) |
 | Typing and mentions | `NotifyTyping` and the `typing` event (capability `typing.v1`): sent to the others who can see the channel, nothing stored, one per member per second passed on. Mentions are inside the encrypted payload and the server learns nothing of them | [Messages](messages.md#typing) |
 | CI | Build + test on every push to `main` and `internal`, self-contained packages for Linux/macOS/Windows on a release or beta tag | [CI & releases](ci-and-releases.md) |
@@ -52,7 +54,7 @@ each channel's MLS group through this delivery service. See
 ## Not implemented yet
 
 ### Chat
-- **Threads and pinned messages.** Neither exists in the schema or the API.
+- **Threads.** They exist neither in the schema nor in the API.
 - **Server-side search.** The server cannot search encrypted messages, since it cannot read them, so it
   will not. Search is built in the client, on the device, over the messages it has decrypted; the server
   has no part in it. [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#searching)

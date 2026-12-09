@@ -15,6 +15,7 @@ public sealed class ChannelService
     private readonly IPermissionResolver _permissions;
     private readonly IReadOnlyDictionary<ChannelType, IChannelModule> _modules;
     private readonly IEventPublisher _events;
+    private readonly IChannelLayoutStore? _layout;
     private readonly TimeProvider _time;
 
     public ChannelService(
@@ -22,9 +23,11 @@ public sealed class ChannelService
         IPermissionResolver permissions,
         IEnumerable<IChannelModule> modules,
         IEventPublisher events,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IChannelLayoutStore? layout = null)
     {
         _store = store;
+        _layout = layout;
         _permissions = permissions;
         _modules = modules.ToDictionary(module => module.Type);
         _events = events;
@@ -35,10 +38,14 @@ public sealed class ChannelService
 
     // ── The channel list ─────────────────────────────────────────────────────
 
-    /// <summary>Lists every channel the caller may see, of every type, ordered by name.</summary>
+    /// <summary>
+    /// Lists every channel the caller may see, of every type, in the server's arrangement (see
+    /// <see cref="ChannelListResponse.Channels"/>), with every category.
+    /// </summary>
     public async Task<ChannelListResponse> ListAsync(UserSession session, CancellationToken cancellationToken)
     {
-        var channels = await _store.ListAsync(cancellationToken);
+        var categories = await CategoriesAsync(cancellationToken);
+        var channels = Arranged(await _store.ListAsync(cancellationToken), categories);
         var visible = new List<ChannelSummary>(channels.Count);
 
         // One resolver call per channel: permissions are allowed to differ channel by channel, and a
@@ -51,7 +58,32 @@ public sealed class ChannelService
                 visible.Add(ToSummary(channel, permissions));
         }
 
-        return new ChannelListResponse(visible);
+        return new ChannelListResponse(visible, categories);
+    }
+
+    /// <summary>Every category, in order; none on a database without them.</summary>
+    internal async Task<IReadOnlyList<ChannelCategoryRecord>> CategoriesAsync(CancellationToken cancellationToken) =>
+        _layout is null
+            ? []
+            : (await _layout.ListCategoriesAsync(cancellationToken))
+            .OrderBy(category => category.Position)
+            .ThenBy(category => category.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// <paramref name="channels"/> as they are shown: those in no category (or in one that is gone) first,
+    /// then each category's in order; within each, by position, then name.
+    /// </summary>
+    internal static List<ChannelRecord> Arranged(
+        IEnumerable<ChannelRecord> channels, IReadOnlyList<ChannelCategoryRecord> categories)
+    {
+        var order = categories.Select((category, index) => (category.CategoryId, index))
+            .ToDictionary(entry => entry.CategoryId, entry => entry.index);
+        return channels
+            .OrderBy(channel => channel.CategoryId is { } id && order.TryGetValue(id, out var index) ? index : -1)
+            .ThenBy(channel => channel.Position)
+            .ThenBy(channel => channel.NameNormalized, StringComparer.Ordinal)
+            .ToList();
     }
 
     /// <summary>Returns one channel, as long as the caller may see it.</summary>
@@ -85,6 +117,13 @@ public sealed class ChannelService
         var normalized = ChannelNamePolicy.Normalize(name);
         await RequireNameFreeAsync(normalized, cancellationToken);
 
+        // At the end of the channels in no category.
+        var last = (await _store.ListAsync(cancellationToken))
+            .Where(existing => existing.CategoryId is null)
+            .Select(existing => existing.Position)
+            .DefaultIfEmpty(-1)
+            .Max();
+
         var channel = new ChannelRecord
         {
             ChannelId = Guid.NewGuid(),
@@ -92,7 +131,8 @@ public sealed class ChannelService
             Name = name,
             NameNormalized = normalized,
             CreatedBy = session.UserId,
-            CreatedAtUtc = UtcNow
+            CreatedAtUtc = UtcNow,
+            Position = Math.Min(last + 1, ChannelLayoutService.MaximumPosition)
         };
 
         await _store.InsertAsync(channel, cancellationToken);
@@ -198,7 +238,10 @@ public sealed class ChannelService
         channel.Name,
         channel.CreatedBy,
         channel.CreatedAtUtc,
-        PermissionNames.Of(permissions));
+        PermissionNames.Of(permissions),
+        channel.Position,
+        channel.CategoryId,
+        channel.Topic);
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
@@ -207,7 +250,7 @@ public sealed class ChannelService
     /// same shape <see cref="ListAsync"/> would have given them. Handlers get it with no permissions,
     /// since they are not anybody in particular.
     /// </summary>
-    private Task PublishChannelAsync(string type, ChannelRecord channel) =>
+    internal Task PublishChannelAsync(string type, ChannelRecord channel) =>
         _events.PublishPerRecipientAsync(type, ToSummary(channel, Permission.None), async (userId, cancellationToken) =>
         {
             var permissions = await _permissions.GetAsync(userId, channel, cancellationToken);

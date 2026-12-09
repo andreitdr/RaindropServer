@@ -132,15 +132,72 @@ public sealed class RoleGrpcService : Proto.RoleService.RoleServiceBase
 public sealed class ChannelGrpcService : Proto.ChannelService.ChannelServiceBase
 {
     private readonly ChannelService _channels;
+    private readonly ChannelLayoutService _layout;
 
-    public ChannelGrpcService(ChannelService channels) => _channels = channels;
+    public ChannelGrpcService(ChannelService channels, ChannelLayoutService layout)
+    {
+        _channels = channels;
+        _layout = layout;
+    }
 
     public override async Task<Proto.ListChannelsResponse> ListChannels(
         Proto.ListChannelsRequest request, ServerCallContext context)
     {
         var channels = await _channels.ListAsync(context.Session(), context.CancellationToken);
-        return new Proto.ListChannelsResponse { Channels = { channels.Channels.Select(channel => channel.ToProto()) } };
+        return new Proto.ListChannelsResponse
+        {
+            Channels = { channels.Channels.Select(channel => channel.ToProto()) },
+            Categories = { (channels.Categories ?? []).Select(category => category.ToProto()) }
+        };
     }
+
+    public override async Task<Proto.SetChannelTopicResponse> SetChannelTopic(
+        Proto.SetChannelTopicRequest request, ServerCallContext context) =>
+        new()
+        {
+            Channel = (await _layout.SetTopicAsync(context.Session(),
+                new SetChannelTopicRequest(Id(request.ChannelId, "channel_id"), request.Topic),
+                context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.ArrangeChannelsResponse> ArrangeChannels(
+        Proto.ArrangeChannelsRequest request, ServerCallContext context) =>
+        new()
+        {
+            Layout = (await _layout.ArrangeAsync(context.Session(),
+                new ArrangeChannelsRequest(
+                    request.Channels.Select(placement => new ChannelPlacement(
+                        Id(placement.ChannelId, "channel_id"),
+                        placement.HasCategoryId ? Id(placement.CategoryId, "category_id") : null,
+                        placement.Position)).ToList(),
+                    request.Categories.Select(placement => new CategoryPlacement(
+                        Id(placement.CategoryId, "category_id"), placement.Position)).ToList()),
+                context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.CreateCategoryResponse> CreateCategory(
+        Proto.CreateCategoryRequest request, ServerCallContext context) =>
+        new()
+        {
+            Category = (await _layout.CreateCategoryAsync(context.Session(), request.Name, context.CancellationToken))
+                .ToProto()
+        };
+
+    public override async Task<Proto.RenameCategoryResponse> RenameCategory(
+        Proto.RenameCategoryRequest request, ServerCallContext context) =>
+        new()
+        {
+            Category = (await _layout.RenameCategoryAsync(context.Session(),
+                Id(request.CategoryId, "category_id"), request.Name, context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.DeleteCategoryResponse> DeleteCategory(
+        Proto.DeleteCategoryRequest request, ServerCallContext context) =>
+        new()
+        {
+            Changed = await _layout.DeleteCategoryAsync(context.Session(),
+                Id(request.CategoryId, "category_id"), context.CancellationToken)
+        };
 
     public override async Task<Proto.GetChannelResponse> GetChannel(Proto.GetChannelRequest request, ServerCallContext context) =>
         new()
@@ -183,11 +240,14 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
     private readonly MessageUpdateService _updates;
     private readonly MessageReportService _reports;
     private readonly TypingService _typing;
+    private readonly MessagePinService _pins;
 
     public TextChannelGrpcService(
-        TextChannelService text, MessageUpdateService updates, MessageReportService reports, TypingService typing)
+        TextChannelService text, MessageUpdateService updates, MessageReportService reports, TypingService typing,
+        MessagePinService pins)
     {
         _typing = typing;
+        _pins = pins;
         _text = text;
         _updates = updates;
         _reports = reports;
@@ -280,6 +340,31 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
 
         return response;
     }
+
+    public override async Task<Proto.PinMessageResponse> PinMessage(
+        Proto.PinMessageRequest request, ServerCallContext context) =>
+        new()
+        {
+            Pin = (await _pins.PinAsync(context.Session(), Id(request.MessageId, "message_id"), context.CancellationToken))
+                .ToProto()
+        };
+
+    public override async Task<Proto.UnpinMessageResponse> UnpinMessage(
+        Proto.UnpinMessageRequest request, ServerCallContext context) =>
+        new()
+        {
+            Changed = await _pins.UnpinAsync(context.Session(), Id(request.MessageId, "message_id"), context.CancellationToken)
+        };
+
+    public override async Task<Proto.ListPinsResponse> ListPins(Proto.ListPinsRequest request, ServerCallContext context) =>
+        new()
+        {
+            Pins =
+            {
+                (await _pins.ListAsync(context.Session(), Id(request.ChannelId, "channel_id"), context.CancellationToken))
+                .Select(pinned => new Proto.PinnedMessage { Pin = pinned.Pin.ToProto(), Message = pinned.Message.ToProto() })
+            }
+        };
 
     public override async Task<Proto.NotifyTypingResponse> NotifyTyping(
         Proto.NotifyTypingRequest request, ServerCallContext context)
