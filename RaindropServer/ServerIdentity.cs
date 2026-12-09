@@ -113,4 +113,9 @@ public sealed record ServerIdentity(
     /// Advertised when messages can be edited and reacted to (<c>TextChannelService.SendMessageUpdate</c>).
     /// </summary>
     public const string MessageUpdatesCapability = "messages.updates.v1";
+
+    /// <summary>
+    /// Advertised when members can say they are writing (<c>TextChannelService.NotifyTyping</c>).
+    /// </summary>
+    public const string TypingCapability = "typing.v1";
 }

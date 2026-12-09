@@ -182,9 +182,12 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
     private readonly TextChannelService _text;
     private readonly MessageUpdateService _updates;
     private readonly MessageReportService _reports;
+    private readonly TypingService _typing;
 
-    public TextChannelGrpcService(TextChannelService text, MessageUpdateService updates, MessageReportService reports)
+    public TextChannelGrpcService(
+        TextChannelService text, MessageUpdateService updates, MessageReportService reports, TypingService typing)
     {
+        _typing = typing;
         _text = text;
         _updates = updates;
         _reports = reports;
@@ -276,6 +279,13 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
             response.NextCursor = cursor;
 
         return response;
+    }
+
+    public override async Task<Proto.NotifyTypingResponse> NotifyTyping(
+        Proto.NotifyTypingRequest request, ServerCallContext context)
+    {
+        await _typing.NotifyAsync(context.Session(), Id(request.ChannelId, "channel_id"), context.CancellationToken);
+        return new Proto.NotifyTypingResponse();
     }
 
     public override async Task<Proto.ReportMessageResponse> ReportMessage(

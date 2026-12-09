@@ -40,6 +40,7 @@ useful end to end:
 | Deployment | Docker image, Compose stack with Postgres/SQL Server and LiveKit, `deploy.sh` over SSH with backups, rollback, a remembered target (`deploy.local.env`), a server setup step and a `ServerCli check` before the swap | [Local development & Docker](local-development-and-docker.md), [Deployment](deployment.md) |
 | Schema migrations | A frozen baseline (`EnsureSchemaAsync`) plus numbered migrations recorded in a ledger table, each in its own transaction, a refusal to start on a database newer than the build, and `ServerCli migrate --script` to print pending SQL (migrations 1 to 3: the ban, invite and message-update tables) | [Database modules](database-modules.md#schema-migrations) |
 | Kick, ban and invites | Server-level removal of a member (`kick_members`, `ban_members`): a kick for up to `users.maximumKickDays`, a ban until lifted, both ending the member's streams (`removed_from_server`) and committing them out of every channel's group; invite codes (`create_invites`) and an invite-only mode (`users.registration`), behind an `IAdmissionPolicy` seam; console commands and a dashboard card. Known limit: someone banned can make a new identity, which on an invite-only server needs a new invite | [Members](members.md#removing-members-kick-and-ban) |
+| Typing and mentions | `NotifyTyping` and the `typing` event (capability `typing.v1`): sent to the others who can see the channel, nothing stored, one per member per second passed on. Mentions are inside the encrypted payload and the server learns nothing of them | [Messages](messages.md#typing) |
 | CI | Build + test on every push to `main` and `internal`, self-contained packages for Linux/macOS/Windows on a release or beta tag | [CI & releases](ci-and-releases.md) |
 | Device-key sign-in | `BeginAuth` / `CompleteAuth`: a device signs a one-time challenge bound to this server's identity key and gets a session already bound to it; registers passwordless accounts and new devices of an existing identity. **The client signs in this way only; the password calls remain for now and nothing in the app calls them** | [Users](users.md#signing-in-with-a-device-key) |
 | Identity vault, authenticator, pairing relay | Sealed root and vault storage with anonymous lookup by recovery id; a TOTP authenticator (with one-time backup codes and a lockout) required of a device new to an account; an anonymous relay for pairing a device that has no account; a per-address limit on session-less calls; a wait (a week by default, `users.recoveryWaitDays`) after which a device holding the identity key gets in without an authenticator code, which the account's devices are told about and can cancel; the owner's `reclaim` claim code, with which a new identity takes over an account whose holder lost everything. **In use by the client; checked on SQLite and PostgreSQL; the SQL Server table definitions are untested** | [E2EE](e2ee.md#identity-vault-authenticator-and-pairing) |
@@ -51,8 +52,7 @@ each channel's MLS group through this delivery service. See
 ## Not implemented yet
 
 ### Chat
-- **Threads, pinned messages, typing indicators and mentions.** None of these exist in the schema or the
-  API.
+- **Threads and pinned messages.** Neither exists in the schema or the API.
 - **Search.** The server cannot search encrypted messages, since it cannot read them. Search is planned on
   the device, over the messages it has decrypted.
 - **Direct messages.** Every conversation is a channel on a server.

@@ -74,6 +74,7 @@ They cover:
 - the LiveKit room client speaking binary Twirp both ways, and reading Twirp's JSON errors
 - message updates (`MessageUpdateTests.cs`): sending, limits, deletion with the message, listing, reporting
   an edit and history paging by size
+- typing (`TypingTests.cs`): who may say it, who hears it, the one-per-second limit and the gRPC event
 - schema migrations (`MigrationTests.cs`, SQLite only, a private temp file per test, because the shared
   Postgres/SQL Server test databases would record made-up versions): the runner, the ledger, rollback,
   the newer-than-this-build refusal, and that every table a migration creates is one a reset drops
@@ -386,6 +387,11 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   message, 256 KiB each side; the `messages` rate-limit class. Deleting a message or channel removes its
   updates (`MessageUpdateDeletionListener`). `ReportMessage` takes an `update_id` to report an edit.
   History pages are also cut at a 384 KiB budget (`MessagePage`), because gRPC refuses over 1 MiB.
+- **Typing** (`Channels/Text/TypingService.cs`, [`docs/messages.md`](docs/messages.md#typing)):
+  `TextChannelService.NotifyTyping` publishes a `typing` event to the others who can see the channel; needs
+  `SendMessages` and `typing.v1` (`TypingCapability`, always advertised). Nothing stored; at most one per
+  member per second is passed on, the rest ignored. Mentions are client-side: the payload carries them, the
+  server never learns who is mentioned.
 - **Attachments** (`RaindropServer/Attachments/`, full reference [`docs/attachments.md`](docs/attachments.md)):
   files are encrypted by the sender under a per-file key (the Rust core's chunked `raindrop/attachment/v1`
   format), streamed up as ciphertext (`Upload`, a client stream of 256 KiB frames the service writes in

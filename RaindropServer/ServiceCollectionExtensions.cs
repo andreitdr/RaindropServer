@@ -299,6 +299,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<TextChannelService>();
         services.TryAddSingleton<MessageReportService>();
         services.TryAddSingleton<MessageUpdateService>();
+        services.TryAddSingleton<TypingService>();
 
         // Deleted messages are copied into the database before their text is destroyed. A plugin adds
         // its own IMessageDeletionListener beside this one; it does not replace it.

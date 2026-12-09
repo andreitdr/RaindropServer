@@ -69,6 +69,7 @@ which is how a plugin adds its own. `ProtobufEventEncoder` maps each built-in na
 | `message_deleted` (`message.deleted`) | `ChannelMessage`: the tombstone, no content, `deleted` | members who can see the channel |
 | `message_updated` (`message.updated`) | `MessageUpdate`: an edit or a reaction (the server cannot tell which), its ciphertext, sender and time. Not a message: no unread, no push. See [Messages](messages.md#edits-reactions-and-replies) | members who can see the channel |
 | `message_update_removed` (`message.update_removed`) | `MessageUpdateRemovedEvent`: channel, message and update ids | members who can see the channel |
+| `typing` (`typing`) | `TypingEvent`: channel and user id. Somebody is writing; nothing stored, never to the writer. See [Messages](messages.md#typing) | members who can see the channel, except the writer |
 | `message_reported` (`message.reported`) | `MessageReport`: an encrypted message a member reported, its text proven by the author's attestation. See [Messages](messages.md#reporting-an-encrypted-message) | members with `manage_messages` in the channel |
 | `channel_created` (`channel.created`) | `Channel`, with the **recipient's own** `your_permissions` | members who can see it |
 | `channel_renamed` (`channel.renamed`) | `Channel`, with the recipient's own `your_permissions` | members who can see it |

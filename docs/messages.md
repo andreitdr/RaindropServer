@@ -122,6 +122,20 @@ when. Everything else is inside the ciphertext.
 **A reply** is an ordinary text or files message whose encrypted payload carries `target_message_id`. The
 server knows nothing of it, and an older app shows it as a normal message.
 
+**A mention** is the same: the encrypted payload lists `mentions` (a user id and where in the body). The
+server is deliberately never told who is mentioned, so a push, which it writes, cannot say "mentioned you",
+and a muted channel stays quiet. There is no `@everyone`, because the server could not enforce who may use
+it. See [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#mentions).
+
+## Typing
+
+`NotifyTyping(channel_id)` says that the caller is writing. It needs `SendMessages` in a text channel and
+the capability `typing.v1`, and `TypingService` sends a `typing` event (`TypingEvent`: channel and user id)
+to everybody else who can see the channel. Nothing is stored and nothing says they stopped: clients take it
+as true for a few seconds each time. It is a unary call, not a frame on the event stream, because client
+actions stay unary and an older server ends a stream that sends it a frame it does not know. At most one
+call per member per second is passed on; closer ones are ignored, not refused.
+
 ## Deletion is a tombstone
 
 **Deleting a message keeps the row.** The text is nulled and `deleted_at`/`deleted_by` are set, so the
@@ -243,6 +257,7 @@ All authenticated. `raindrop.v1.TextChannelService`:
 | `SendMessageUpdate` | Edit a message or react to it (`message_id`, `update`), encrypted — needs `SendMessages`, a bound session and `messages.updates.v1` |
 | `DeleteMessageUpdate` | Take an update back: your own always, anyone else's with `ManageMessages`; `changed` |
 | `ListMessageUpdates` | A channel's updates by time, newest page first, for a device that was away |
+| `NotifyTyping` | Say you are writing in the channel (`channel_id`) — needs `SendMessages` and `typing.v1`; nothing stored, see [Typing](#typing) |
 | `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one — and `update_id` when the text is an edit's |
 | `ListReports` | A channel's reports, newest first — needs `ManageMessages` there |
 
