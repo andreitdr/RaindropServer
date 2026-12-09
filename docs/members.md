@@ -139,17 +139,46 @@ Members who left on their own, and removed members whose removal is over, return
 `GetServerInfo` tells clients which mode applies (`registration`), and `Register` and `CompleteAuth` carry
 `invite_code`.
 
+## Profiles
+
+A member can set a profile on this server: a picture (a square JPEG, 256 px, at most 60 KiB) and an "about"
+line (at most 190 characters). Usernames stay the only names; there is no display name. **The server cannot
+read a profile.** It stores the sealed blob the client made and learns only that it exists, its size and when
+it changed. Capability `members.profiles.v1`, always advertised.
+
+- **Sealing.** The client seals the profile under a *profile key*, derived from the person's root secret and
+  the server's identity key, so every device of theirs has the same key with nothing to sync. The blob is
+  RaindropCrypto's `RDPF` format and is bound to the owner's user id, so the server cannot pass one member's
+  profile off as another's. See [E2EE](e2ee.md#member-profiles).
+- **Who can open it.** Other members get the key from the person's encrypted messages
+  (`MessagePayload.profile_key`). Until a member has read a message from someone, they show that person's
+  initial.
+- **`SetProfile`** stores the caller's blob (at most 64 KiB, else `profile_too_large`); an empty blob removes
+  it. It returns when it was stored. Every member is sent `member.profile`.
+- **`GetProfiles`** takes at most 12 user ids (else `too_many_profiles`) and returns the sealed profiles of
+  those that are active members and have one. `ListMembers` gives each member's `profile_updated_at`, so a
+  client knows when to ask again.
+- **Leaving.** A member who left and kept their data keeps their profile for a return, but it is not
+  returned while they are away. An erased account's profile is deleted.
+- **Known limits.** There is no key rotation: someone who once read a message from a member can keep opening
+  that member's profile changes, even after a block. Profiles are per server.
+
+Code: [`Members/MemberProfiles.cs`](../RaindropServer/Members/MemberProfiles.cs), stored in
+`raindrop_member_profiles` (migration 0007).
+
 ## Member API
 
 | RPC | Auth | Purpose |
 |---|---|---|
-| `MemberService.ListMembers` | ✓ | Every active member, with `presence`, ordered by presence then username |
+| `MemberService.ListMembers` | ✓ | Every active member, with `presence` and `profile_updated_at`, ordered by presence then username |
 | `MemberService.RemoveMember` | ✓ | Kick (with `until`) or ban a member, optionally with a `reason`; returns the `Ban`. Needs `kick_members` / `ban_members` |
 | `MemberService.UnbanMember` | ✓ | Lift a removal; needs the permission for its kind |
 | `MemberService.ListBans` | ✓ | Removals in force; needs `kick_members` or `ban_members` |
 | `MemberService.CreateInvite` | ✓ | New invite (optional `max_uses`, `expires_at`); returns the code once, and the `Invite`. Needs `create_invites` |
 | `MemberService.ListInvites` | ✓ | Invites still usable; needs `create_invites` |
 | `MemberService.RevokeInvite` | ✓ | Withdraw an invite; needs `create_invites` |
+| `MemberService.SetProfile` | ✓ | Store or (empty) remove the caller's sealed profile; returns `updated_at` |
+| `MemberService.GetProfiles` | ✓ | The sealed profiles of up to 12 members, those that have one |
 
 `Ban` is `{user_id, username?, kind, until?, reason?, removed_by?, removed_at}` (`removed_by` is absent when
 the owner did it at the console or dashboard) and `Invite` is
@@ -157,7 +186,7 @@ the owner did it at the console or dashboard) and `Invite` is
 
 Error codes: `invalid_session`, `missing_permission`, `member_not_found` (`NOT_FOUND`),
 `cannot_remove_member` and `banned` / `invite_required` / `invite_invalid` (`PERMISSION_DENIED`),
-`invalid_removal` and `invalid_invite` (`INVALID_ARGUMENT`), and `removed_from_server` ending an event stream.
+`invalid_removal`, `invalid_invite`, `profile_too_large` and `too_many_profiles` (`INVALID_ARGUMENT`), and `removed_from_server` ending an event stream.
 See [errors](../../RaindropProto/docs/errors.md#removing-members-and-invites).
 
 ### Domain contracts
@@ -165,12 +194,12 @@ See [errors](../../RaindropProto/docs/errors.md#removing-members-and-invites).
 Defined in [`RaindropServer/Members/MemberContracts.cs`](../RaindropServer/Members/MemberContracts.cs);
 on the wire, `Member` and `ListMembersResponse`:
 
-- `Member(UserId, Username, Presence)` — one roster row.
+- `Member(UserId, Username, Presence, ProfileUpdatedAt)` — one roster row; `ProfileUpdatedAt` is null without a profile.
 - `MemberListResponse(Members)` — every active member, ordered by presence then username.
 
 ## Related
 
 - [Users](users.md) — the source of who's active and who holds a session, and the `removed` state.
-- [Events](events.md) — `member.joined`, `member.renamed`, `member.left` and `member.presence`.
+- [Events](events.md) — `member.joined`, `member.renamed`, `member.left`, `member.presence` and `member.profile`.
 - The client's [members & presence doc](../../RaindropClient/docs/members-presence.md) — how the
   roster follows these events and is rendered.

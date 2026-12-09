@@ -82,6 +82,7 @@ which is how a plugin adds its own. `ProtobufEventEncoder` maps each built-in na
 | `member_left` (`member.left`) | `MemberEvent`; no username once erased. `reason` is `left`, `kicked` or `banned` (an open string; absent from an older server means `left`). Also sent when a moderator [removes a member](members.md#removing-members-kick-and-ban) | everyone |
 | `member_presence` (`member.presence`) | `MemberPresenceEvent`: `PRESENCE_ONLINE` / `PRESENCE_OFFLINE` | everyone |
 | `member_roles` (`member.roles`) | `MemberRolesEvent` | everyone |
+| `member_profile` (`member.profile`) | `MemberProfileEvent`: user id and `updated_at`, absent when the profile was removed. Fetch it again with `GetProfiles`. See [Members](members.md#profiles) | everyone |
 | `role_created` / `role_updated` (`role.created` / `role.updated`) | `Role` | everyone |
 | `role_deleted` (`role.deleted`) | `RoleDeletedEvent` | everyone |
 | `voice_state` (`voice.state`) | `VoiceParticipant`: somebody joined a call, or their state in it changed; merge on `(channel_id, user_id)` | members who can see the channel, and the member themselves |

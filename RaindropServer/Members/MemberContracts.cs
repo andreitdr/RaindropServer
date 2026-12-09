@@ -15,7 +15,10 @@ namespace RaindropServer.Members;
 /// "status": a user's <c>state</c> elsewhere in the API is their membership lifecycle
 /// (<c>active</c>, <c>left_preserved</c>, <c>erased</c>), which is a different question entirely.
 /// </param>
-public record Member(Guid UserId, string Username, string Presence);
+/// <param name="ProfileUpdatedAt">
+/// When they last set their profile (<see cref="MemberProfileService"/>); null when they have none.
+/// </param>
+public record Member(Guid UserId, string Username, string Presence, DateTime? ProfileUpdatedAt = null);
 
 // ── Responses ────────────────────────────────────────────────────────────────
 

@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
 using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
 using RaindropServer.E2ee;
 using RaindropServer.Events;
 using RaindropServer.Grpc.Mapping;
+using RaindropServer.Members;
 using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using static RaindropServer.Grpc.Mapping.Wire;
@@ -88,6 +90,14 @@ public sealed class ProtobufEventEncoder : IEventEncoder
             MemberRoles = new Proto.MemberRolesEvent
             {
                 UserId = Text(roles.UserId), RoleId = Text(roles.RoleId), Assigned = roles.Assigned
+            }
+        },
+        (MemberProfileService.ProfileUpdated, MemberProfileEvent profile) => new()
+        {
+            MemberProfile = new Proto.MemberProfileEvent
+            {
+                UserId = Text(profile.UserId),
+                UpdatedAt = profile.UpdatedAt is { } at ? Timestamp.FromDateTime(at) : null
             }
         },
 

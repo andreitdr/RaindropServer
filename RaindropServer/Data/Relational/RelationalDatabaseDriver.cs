@@ -146,6 +146,9 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
     public IMemberBlockStore CreateMemberBlockStore(DatabaseOptions options) =>
         new RelationalMemberBlockStore(this, options.ConnectionString);
 
+    public IMemberProfileStore CreateMemberProfileStore(DatabaseOptions options) =>
+        new RelationalMemberProfileStore(this, options.ConnectionString);
+
     /// <inheritdoc />
     public IAttachmentStore CreateAttachmentStore(DatabaseOptions options) =>
         new RelationalAttachmentStore(this, options.ConnectionString);
@@ -229,7 +232,8 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
         RelationalMessageUpdateStore.Table,
         RelationalMessagePinStore.Table,
         RelationalChannelLayoutStore.Table,
-        RelationalMemberBlockStore.Table
+        RelationalMemberBlockStore.Table,
+        RelationalMemberProfileStore.Table
     ];
 
     /// <inheritdoc />

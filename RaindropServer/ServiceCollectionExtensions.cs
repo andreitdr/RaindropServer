@@ -252,6 +252,8 @@ public static class ServiceCollectionExtensions
         services.AddRaindropEvents();
         services.TryAddSingleton<IPresenceTracker, StreamPresenceTracker>();
         services.TryAddSingleton<MemberService>();
+        services.TryAddSingleton<MemberProfileService>();
+        services.AddServerEventHandler<MemberEvent, ErasedMemberProfileCleanup>();
 
         // Removing members and inviting new ones; the admission policy is the door both rely on.
         services.TryAddSingleton(TimeProvider.System);
@@ -489,6 +491,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(driver.CreateMessagePinStore(options));
         services.AddSingleton(driver.CreateChannelLayoutStore(options));
         services.AddSingleton(driver.CreateMemberBlockStore(options));
+        services.AddSingleton(driver.CreateMemberProfileStore(options));
         services.AddSingleton(driver.CreateAttachmentStore(options));
         services.AddSingleton(driver.CreateReadMarkerStore(options));
         services.AddSingleton(driver.CreateNotificationMuteStore(options));

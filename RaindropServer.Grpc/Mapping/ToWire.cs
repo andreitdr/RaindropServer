@@ -8,6 +8,7 @@ using RaindropServer.Members;
 using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using RaindropServer.Users;
+using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using static RaindropServer.Grpc.Mapping.Wire;
 using Proto = RaindropServer.Grpc.Protocol;
@@ -72,7 +73,15 @@ internal static class ToWire
     {
         UserId = Text(member.UserId),
         Username = member.Username,
-        Presence = Presence(member.Presence)
+        Presence = Presence(member.Presence),
+        ProfileUpdatedAt = member.ProfileUpdatedAt is { } updated ? Timestamp.FromDateTime(updated) : null
+    };
+
+    public static Proto.MemberProfile ToProto(this MemberProfileRecord profile) => new()
+    {
+        UserId = Text(profile.UserId),
+        SealedProfile = ByteString.CopyFrom(profile.SealedProfile),
+        UpdatedAt = Timestamp.FromDateTime(profile.UpdatedAt)
     };
 
     // ── Roles ────────────────────────────────────────────────────────────────

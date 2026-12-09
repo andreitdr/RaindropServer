@@ -123,6 +123,10 @@ public interface IDatabaseDriver
     IMemberBlockStore CreateMemberBlockStore(DatabaseOptions options) =>
         throw new NotSupportedException($"The '{Name}' database driver does not support blocking members.");
 
+    /// <summary>Creates the persistence for members' sealed profiles. Same default as <see cref="CreateDeviceStore"/>.</summary>
+    IMemberProfileStore CreateMemberProfileStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support member profiles.");
+
     /// <summary>
     /// Creates the persistence for attachment records — the encrypted files added to messages. Only the
     /// records: the bytes are kept by an <see cref="IAttachmentStorage"/>. Same default as

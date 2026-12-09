@@ -339,8 +339,8 @@ shares the allowance, and signing in again does not refill it); anonymous calls 
   negative number is an error, a very low one a warning). Either may be left out to keep its default.
   - `messages`: sending, deleting and reporting messages.
   - `uploads`: `CreateUpload` and `Upload`; a stream counts once, so a resume costs one call.
-  - `changes`: channel and role changes, `ChangeUsername`, `ChangePassword`, and the member-removal and
-    invite calls.
+  - `changes`: channel and role changes, `ChangeUsername`, `ChangePassword`, the member-removal and
+    invite calls, and `SetProfile`.
   - `default`: everything else signed in; `EventService.Connect` counts once per stream.
 
 A refusal is `rate_limited` with a `RetryInfo`, and the message says how long to wait. See

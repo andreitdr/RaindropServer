@@ -36,7 +36,7 @@ marked anonymous.
 |---|---|---|
 | `ServerService` (`server.proto`) | `GetServerInfo` *(anonymous)* | [Transport security](transport-security.md) |
 | `UserService` (`users.proto`) | `GetUserStatus`, `CheckUsername`, `Register`, `Login`, `Rejoin` *(all anonymous)*, `Logout`, `GetMe`, `LookupUser`, `ChangePassword`, `ChangeUsername`, `LeaveServer` | [Users](users.md#user-api) |
-| `MemberService` (`members.proto`) | `ListMembers`, `RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites`, `RevokeInvite` | [Members](members.md#member-api) |
+| `MemberService` (`members.proto`) | `ListMembers`, `RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites`, `RevokeInvite`, `SetProfile`, `GetProfiles` | [Members](members.md#member-api) |
 | `RoleService` (`roles.proto`) | `ListRoles`, `GetMyRoles`, `ListPermissions`, `GetRole`, `CreateRole`, `UpdateRole`, `DeleteRole`, `GetMemberRoles`, `AssignRole`, `UnassignRole` | [Roles & permissions](roles-and-permissions.md#role-api) |
 | `ChannelService` (`channels.proto`) | `ListChannels`, `GetChannel`, `CreateChannel`, `RenameChannel`, `DeleteChannel`, `SetChannelTopic`, `ArrangeChannels`, `CreateCategory`, `RenameCategory`, `DeleteCategory`, `OpenDirect`, `BlockMember`, `UnblockMember`, `ListBlocked` | [Channels](channels.md#channel-api) |
 | `TextChannelService` (`text.proto`) | `SendMessage`, `SendEncryptedMessage`, `GetHistory`, `DeleteMessage`, `ReportMessage`, `PinMessage`, `UnpinMessage`, `ListPins`, `ListReports` | [Messages](messages.md#message-api) |
@@ -122,7 +122,7 @@ Two limits apply, both answering `rate_limited` (`RESOURCE_EXHAUSTED`) with a `R
   - `uploads`: `CreateUpload` and `Upload`. A stream counts once, so resuming costs one call.
   - `changes`: creating, renaming and deleting channels; setting a topic, arranging channels and creating,
     renaming and deleting categories; `OpenDirect`, `BlockMember` and `UnblockMember`; creating, updating, deleting, assigning and
-    unassigning roles; `ChangeUsername`, `ChangePassword`; and the member-removal and invite calls.
+    unassigning roles; `ChangeUsername`, `ChangePassword`; the member-removal and invite calls, and `SetProfile`.
   - `default`: every other signed-in call (`EventService.Connect` counts once per stream).
 
   The message is "You are doing that too often. Wait N second(s) and try again."
@@ -225,7 +225,7 @@ by `InitializeRaindropDatabaseAsync`. See [Roles & permissions](roles-and-permis
 
 Registers:
 - `IPresenceTracker` (`StreamPresenceTracker`: online while an event stream is open)
-- `MemberService`, `ModerationService`, `ModerationAdmission` (the default `IAdmissionPolicy`)
+- `MemberService`, `MemberProfileService`, `ModerationService`, `ModerationAdmission` (the default `IAdmissionPolicy`)
 - `PresenceBroadcaster`, as both an `ISessionListener` and an `IEventStreamListener`
 
 See [Members](members.md).

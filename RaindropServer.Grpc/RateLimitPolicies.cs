@@ -46,6 +46,7 @@ public static class RateLimitPolicies
         ["/raindrop.v1.MemberService/UnbanMember"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.MemberService/CreateInvite"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.MemberService/RevokeInvite"] = RateLimitOptions.ChangesPolicy,
+        ["/raindrop.v1.MemberService/SetProfile"] = RateLimitOptions.ChangesPolicy,
 
         // Changes to the account.
         ["/raindrop.v1.UserService/ChangeUsername"] = RateLimitOptions.ChangesPolicy,

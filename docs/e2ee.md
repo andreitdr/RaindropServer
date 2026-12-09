@@ -117,6 +117,13 @@ that device learns every server the person is on at once, before it can sign in 
 id already in use by another account is refused (`invalid_vault`). Limits: sealed root 256 bytes, vault
 `E2eeOptions.MaximumVaultBytes` (256 KiB).
 
+**Member profiles.** A member's picture and "about" line (`MemberService.SetProfile`, see
+[Members](members.md#profiles)) are sealed on the device in RaindropCrypto's `RDPF` format
+(`RaindropCrypto/docs/wire-contracts.md#member-profile`) and opaque here: the server only checks the size (64 KiB).
+The key is derived from the root secret and this server's identity key (context
+`raindrop/root/profile-key/v1\n`), and reaches other members inside encrypted messages as
+`MessagePayload.profile_key`, which the server never sees.
+
 **Authenticator.** The recovery words are enough to derive an account's identity key, and so to certify a
 new device. An authenticator (RFC 6238 TOTP: SHA-1, 30 s, six digits — `Security/Totp.cs`) is the second
 thing a device **new to the account** must present in `CompleteAuth`, so leaked words are not, alone, the

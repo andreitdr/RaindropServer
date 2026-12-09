@@ -1,3 +1,4 @@
+using Google.Protobuf.WellKnownTypes;
 using Grpc.Core;
 using Microsoft.AspNetCore.Authorization;
 using RaindropServer.E2ee;
@@ -236,11 +237,29 @@ public sealed class MemberGrpcService : Proto.MemberService.MemberServiceBase
 {
     private readonly MemberService _members;
     private readonly ModerationService _moderation;
+    private readonly MemberProfileService _profiles;
 
-    public MemberGrpcService(MemberService members, ModerationService moderation)
+    public MemberGrpcService(MemberService members, ModerationService moderation, MemberProfileService profiles)
     {
         _members = members;
         _moderation = moderation;
+        _profiles = profiles;
+    }
+
+    public override async Task<Proto.SetProfileResponse> SetProfile(
+        Proto.SetProfileRequest request, ServerCallContext context)
+    {
+        var updated = await _profiles.SetAsync(
+            context.Session(), request.SealedProfile.ToByteArray(), context.CancellationToken);
+        return new Proto.SetProfileResponse { UpdatedAt = updated is { } at ? Timestamp.FromDateTime(at) : null };
+    }
+
+    public override async Task<Proto.GetProfilesResponse> GetProfiles(
+        Proto.GetProfilesRequest request, ServerCallContext context)
+    {
+        var ids = request.UserIds.Select(id => Id(id, "user_id")).ToList();
+        var profiles = await _profiles.GetAsync(context.Session(), ids, context.CancellationToken);
+        return new Proto.GetProfilesResponse { Profiles = { profiles.Select(profile => profile.ToProto()) } };
     }
 
     public override async Task<Proto.ListMembersResponse> ListMembers(

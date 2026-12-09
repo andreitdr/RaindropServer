@@ -122,7 +122,8 @@ read), `raindrop_message_reports` (reported encrypted messages, with the text th
 `raindrop_message_pins` ([pinned messages](messages.md#pinned-messages)) and `raindrop_channel_categories`
 ([categories](channels.md#order-categories-and-topics); the same migration adds `sort_order`, `category_id` and
 `topic` columns to `raindrop_channels`) and `raindrop_member_blocks` ([direct messages](channels.md#direct-messages);
-the same migration adds `direct_a` and `direct_b` columns to `raindrop_channels`).
+the same migration adds `direct_a` and `direct_b` columns to `raindrop_channels`) and
+`raindrop_member_profiles` ([member profiles](members.md#profiles)).
 
 `CreateDeviceStore`, `CreateKeyBackupStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
@@ -228,7 +229,7 @@ SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (def
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
 enforces it). `All` holds `0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins`,
-`0005_channel_layout` and `0006_direct_messages` so far. A migration that creates a table must also have that table in
+`0005_channel_layout`, `0006_direct_messages` and `0007_member_profiles` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -249,8 +250,11 @@ fails otherwise.
   creates `raindrop_channel_categories(category_id PK, name, sort_order, created_at)`.
 - `0006_direct_messages` adds `direct_a` and `direct_b` (nullable user ids) to `raindrop_channels`, set only on
   a direct channel, and creates `raindrop_member_blocks(blocker_id, blocked_id PK, created_at)`.
+- `0007_member_profiles` creates `raindrop_member_profiles(user_id PK, sealed_profile, updated_at)`: one row per
+  member with a profile, the blob being sealed on the member's device.
 
-`IDatabaseDriver` also gained `CreateMessagePinStore` and `CreateChannelLayoutStore` (`IMessagePinStore`,
+`IDatabaseDriver` also gained `CreateMemberProfileStore` (`IMemberProfileStore`, `RelationalMemberProfileStore`), with the
+same refusing default, and `CreateMessagePinStore` and `CreateChannelLayoutStore` (`IMessagePinStore`,
 `IChannelLayoutStore`; `RelationalMessagePinStore`, `RelationalChannelLayoutStore`). It gained `CreateServerBanStore`, `CreateInviteStore` and `CreateMessageUpdateStore` (`IServerBanStore`, `IInviteStore`, `IMessageUpdateStore`), with
 the same refusing defaults as `CreateDeviceStore`, so an older third-party driver loads and fails only when
 moderation or message updates are used. `RelationalDatabaseDriver` implements them (`RelationalServerBanStore`,

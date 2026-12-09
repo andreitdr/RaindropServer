@@ -81,6 +81,8 @@ They cover:
   category rules, arranging, and the per-recipient `channel.layout` event
 - direct messages (`DirectMessageTests.cs`): one channel per pair, the reserved name, who may open one, that
   nobody else (the owner included) can list, read, post to or join one, blocks, the switch, and reports
+- member profiles (`MemberProfileTests.cs`): the store on every database, the service rules (active members only, the 64 KiB
+  limit, empty removes, 12 per request, an erased account's profile removed, a returning member's kept) and gRPC end to end
 - schema migrations (`MigrationTests.cs`, SQLite only, a private temp file per test, because the shared
   Postgres/SQL Server test databases would record made-up versions): the runner, the ledger, rollback,
   the newer-than-this-build refusal, and that every table a migration creates is one a reset drops
@@ -463,7 +465,7 @@ invalidating anything.
 `RaindropServer/Members/` is the roster: who is on this server, and whether each of them is around
 right now. There is no membership table — **a member is an active user** — because a Raindrop server
 is one place rather than a directory of many, so `MemberService` reads the user store and asks an
-`IPresenceTracker` for the half that is not persisted. `MemberService.ListMembers` is its whole wire surface.
+`IPresenceTracker` for the half that is not persisted. `MemberService.ListMembers` is its roster surface; profiles are below.
 
 **Presence is derived, never stored.** `PresenceStatus` is `Online` or `Offline`, and
 `StreamPresenceTracker` — the default `IPresenceTracker` — answers it from the event stream registry: a
@@ -526,6 +528,26 @@ surface (`RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites
 - Stores: `IServerBanStore` and `IInviteStore` (`RelationalServerBanStore`, `RelationalInviteStore`), created by
   `IDatabaseDriver` factories whose defaults refuse; tables are created by migrations 1 and 2 (see **Database
   modules**). `AddRaindropDatabase` registers the stores, `AddRaindropMembers` the service and the policy.
+
+#### Profiles
+
+A member can keep a profile on the server: a picture and an "about" line. **The server cannot read it.** The
+client seals it under a profile key derived from the person's root secret and the server's identity key (see
+RaindropCrypto's `docs/root-identity.md`), and other members learn the key from the person's encrypted messages.
+The server stores a blob and sees that it exists, its size and when it changed. Capability `members.profiles.v1`
+(`ServerIdentity.ProfilesCapability`, always advertised by `ServerCli`). Full reference:
+[`docs/members.md`](docs/members.md#profiles).
+
+- `Members/MemberProfiles.cs`: `MemberProfileRecord`, `MemberProfileEvent`, `IMemberProfileStore` (`Put`, `Delete`,
+  `Find`, `ListUpdated`) and `MemberProfileService`. `SetAsync` needs an active member, refuses more than 64 KiB
+  (`profile_too_large`), treats an empty blob as removal, cuts the time to the millisecond and publishes
+  `member.profile` to everyone. `GetAsync` takes at most 12 ids (`too_many_profiles`) and returns only active
+  members' profiles. `MemberService.ListAsync` fills `Member.ProfileUpdatedAt`.
+- `ErasedMemberProfileCleanup` (on `member.left`) deletes the profile only when the account is erased. A member who
+  left keeping their data keeps it, and it is not returned while they are away.
+- Stored in `raindrop_member_profiles` (migration 0007) by `RelationalMemberProfileStore`, created by
+  `IDatabaseDriver.CreateMemberProfileStore` (the default refuses). `AddRaindropDatabase` registers the store and
+  `AddRaindropMembers` the service. `SetProfile` uses the `changes` rate-limit class.
 
 One naming trap worth knowing: a member's `presence` is not their `state`. `state` (`active`,
 `left_preserved`, `erased`, `removed`) is the membership lifecycle from `Users/`; `presence` is whether they are
@@ -954,13 +976,14 @@ encrypted files; the bytes live in `IAttachmentStorage`), and for notifications 
 tables, so existing databases gain them without an `ALTER`. The first real migrations add `raindrop_server_bans` (0001),
 `raindrop_invites` and `raindrop_invite_uses` (0002), `raindrop_message_updates` (0003), `raindrop_message_pins` (0004),
 `raindrop_channel_categories` plus `sort_order`, `category_id` and `topic` columns on `raindrop_channels` (0005),
-and `raindrop_member_blocks` plus `direct_a` and `direct_b` columns on `raindrop_channels` (0006).
+`raindrop_member_blocks` plus `direct_a` and `direct_b` columns on `raindrop_channels` (0006),
+and `raindrop_member_profiles` (0007).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
 is a numbered `SchemaMigration` in `RaindropServer/Data/Migrations/` (listed in `SchemaMigrations.All`,
 numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migrations`. `All` holds
-`0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins`, `0005_channel_layout` and `0006_direct_messages` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins`, `0005_channel_layout`, `0006_direct_messages` and `0007_member_profiles` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded

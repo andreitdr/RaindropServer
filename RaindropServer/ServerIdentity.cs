@@ -135,4 +135,10 @@ public sealed record ServerIdentity(
     /// owner turned direct messages off leaves it out.
     /// </summary>
     public const string DirectMessagesCapability = "channels.direct.v1";
+
+    /// <summary>
+    /// The server keeps members' sealed profiles: <c>SetProfile</c>, <c>GetProfiles</c>, the roster's
+    /// <c>profile_updated_at</c> and the <c>member_profile</c> event.
+    /// </summary>
+    public const string ProfilesCapability = "members.profiles.v1";
 }
