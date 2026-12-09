@@ -79,6 +79,8 @@ They cover:
   channel, and the `pins.updated` event
 - channel order, categories and topics (`ChannelLayoutTests.cs`): the order `ListChannels` gives, topic and
   category rules, arranging, and the per-recipient `channel.layout` event
+- direct messages (`DirectMessageTests.cs`): one channel per pair, the reserved name, who may open one, that
+  nobody else (the owner included) can list, read, post to or join one, blocks, the switch, and reports
 - schema migrations (`MigrationTests.cs`, SQLite only, a private temp file per test, because the shared
   Postgres/SQL Server test databases would record made-up versions): the runner, the ledger, rollback,
   the newer-than-this-build refusal, and that every table a migration creates is one a reset drops
@@ -622,7 +624,11 @@ Roles are **server-wide**, and roles are the **only** source of permissions: cre
 its creator nothing (the old channel-creator rule, and `RoleOptions.ChannelCreatorModeratesOwnChannels`
 with it, are gone; the `roles.channelCreatorModeratesOwnChannels` key still loads but only warns). The
 `ChannelRecord?` parameter is kept as the place per-channel role overrides would go, if they are ever
-wanted. Authors deleting their own messages is ownership, not a permission, and is checked elsewhere.
+wanted. The one exception is a **direct channel**, which the resolver answers for before any role,
+`Administrator` and the owner role included: anybody but its two members gets `None`, and they get
+`ViewChannel`, plus `SendMessages` and `AttachFiles` (if their roles grant them) only while
+`ChannelOptions.AllowDirectMessages` is on, their roles allow posting and neither has blocked the other.
+Nobody manages it. Authors deleting their own messages is ownership, not a permission, and is checked elsewhere.
 
 Drawing a channel list asks the resolver once per channel, so the union of a member's roles is cached
 in `RolePermissionCache` and every write through `RoleService` clears the whole thing. The
@@ -659,6 +665,22 @@ cycle (`ChannelAudience.For` is the static a module uses for its events' audienc
 Channel names are unique per server, on a lower-cased `name_normalized` column with a unique index,
 so `#general` means one place to everybody. Same rule, same reasoning, and nearly the same policy
 class as usernames.
+
+**Direct messages** (`Channels/DirectMessages.cs`, `DirectMessageService`, `IMemberBlockStore`; full reference
+[`docs/channels.md`](docs/channels.md#direct-messages)): capability `channels.direct.v1`
+(`ServerIdentity.DirectMessagesCapability`), advertised only while `channels.allowDirectMessages` is on.
+`OpenDirect` makes, the first time, the one channel for a pair: a `ChannelRecord` with `DirectA` and `DirectB`
+(`IsDirect`, `Participants`), a text channel inside, on the wire type `direct` with `participant_ids`. Its name is
+reserved, `@dm:` and 32 hex characters of a SHA-256 over both ids, which `ChannelNamePolicy` can never produce.
+Opening needs `SendMessages` and the switch on, and the target must be an active member (`member_not_found`).
+`direct_messages_disabled` and `invalid_direct` (oneself) are the new errors. Who sees it is only
+`RolePermissionResolver` (see **Resolving**), so every audience, the group roster, key-package claims and pushes
+leave out everybody else, the owner too. `BlockMember`, `UnblockMember` and `ListBlocked` keep
+`raindrop_member_blocks` (migration 0006); a block works both ways, is silent, and sends the pair
+`channel.updated` so their composers follow. `ArrangeChannels` refuses a direct channel (`invalid_direct`), and a
+report from one goes to holders of `ManageMessages` server-wide. A push for one has `"direct": true`. The
+three new calls use the `changes` rate-limit class. Turning the switch off keeps existing channels readable, but
+closed to posting.
 
 **Order, categories and topics** (`Channels/ChannelLayout.cs`, `ChannelLayoutService`; full reference
 [`docs/channels.md`](docs/channels.md#order-categories-and-topics)): capability `channels.layout.v1`
@@ -931,13 +953,14 @@ encrypted files; the bytes live in `IAttachmentStorage`), and for notifications 
 `raindrop_notification_mutes` and `raindrop_push_targets` — everything after the first five added as new
 tables, so existing databases gain them without an `ALTER`. The first real migrations add `raindrop_server_bans` (0001),
 `raindrop_invites` and `raindrop_invite_uses` (0002), `raindrop_message_updates` (0003), `raindrop_message_pins` (0004),
-`raindrop_channel_categories` plus `sort_order`, `category_id` and `topic` columns on `raindrop_channels` (0005).
+`raindrop_channel_categories` plus `sort_order`, `category_id` and `topic` columns on `raindrop_channels` (0005),
+and `raindrop_member_blocks` plus `direct_a` and `direct_b` columns on `raindrop_channels` (0006).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
 is a numbered `SchemaMigration` in `RaindropServer/Data/Migrations/` (listed in `SchemaMigrations.All`,
 numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migrations`. `All` holds
-`0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins` and `0005_channel_layout` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins`, `0005_channel_layout` and `0006_direct_messages` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded
@@ -1016,7 +1039,7 @@ the caller may not see is `channel_not_found`, never forbidden. Uploads need `se
 ## Configuration
 
 `ServerCli/raindrop.json` is copied next to the executable and read at startup; its sections are
-`urls`, `tls`, `database`, `users`, `channels` (message length and history page sizes), `roles`,
+`urls`, `tls`, `database`, `users`, `channels` (message length, history page sizes, plaintext and direct messages), `roles`,
 `voice`, `attachments`, `notifications`, `dashboard` and `rateLimits`; environment variables override it, which is how the container is configured: `RAINDROP_URLS`,
 `RAINDROP_DB_PROVIDER`, `RAINDROP_DB_CONNECTION_STRING`, `RAINDROP_DEV_WIPE_DATABASE`,
 `RAINDROP_TLS_ENABLED` (only `true` is accepted),

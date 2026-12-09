@@ -181,9 +181,14 @@ public sealed class ChannelLayoutService
                 throw CategoryNotFound(id);
         }
 
-        // Moving a channel needs being able to see it, as everything about a channel does.
+        // Moving a channel needs being able to see it, as everything about a channel does. A direct channel
+        // is its two members' own, and sits in no arrangement.
         foreach (var placement in request.Channels)
-            await _channels.ResolveAsync(session.UserId, placement.ChannelId, null, cancellationToken);
+        {
+            var access = await _channels.ResolveAsync(session.UserId, placement.ChannelId, null, cancellationToken);
+            if (access.Channel.IsDirect)
+                throw ApiException.BadRequest("invalid_direct", "A direct channel has no place among the server's channels.");
+        }
 
         await _layout.ArrangeAsync(request.Channels, request.Categories, cancellationToken);
         await PublishLayoutAsync(cancellationToken);

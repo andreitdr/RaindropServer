@@ -14,13 +14,15 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
     public const string Table = "raindrop_channels";
 
     private const string Columns =
-        "channel_id, channel_type, name, name_normalized, created_by, created_at, sort_order, category_id, topic";
+        "channel_id, channel_type, name, name_normalized, created_by, created_at, sort_order, category_id, topic, " +
+        "direct_a, direct_b";
 
     private const string SelectSql = $"SELECT {Columns} FROM {Table}";
 
     private const string InsertSql =
         $"INSERT INTO {Table} ({Columns}) VALUES " +
-        "(@channel_id, @channel_type, @name, @name_normalized, @created_by, @created_at, @sort_order, @category_id, @topic)";
+        "(@channel_id, @channel_type, @name, @name_normalized, @created_by, @created_at, @sort_order, @category_id, @topic, " +
+        "@direct_a, @direct_b)";
 
     private const string UpdateSql =
         $"UPDATE {Table} SET name = @name, name_normalized = @name_normalized, topic = @topic " +
@@ -103,7 +105,9 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
         CreatedAtUtc = Driver.ReadTimestamp(reader, 5),
         Position = reader.GetInt32(6),
         CategoryId = reader.IsDBNull(7) ? null : Guid.Parse(reader.GetString(7)),
-        Topic = reader.IsDBNull(8) ? null : reader.GetString(8)
+        Topic = reader.IsDBNull(8) ? null : reader.GetString(8),
+        DirectA = reader.IsDBNull(9) ? null : Guid.Parse(reader.GetString(9)),
+        DirectB = reader.IsDBNull(10) ? null : Guid.Parse(reader.GetString(10))
     };
 
     private void Bind(DbCommand command, ChannelRecord channel)
@@ -117,6 +121,8 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
         AddValue(command, "@sort_order", channel.Position);
         AddValue(command, "@category_id", channel.CategoryId?.ToString());
         AddValue(command, "@topic", channel.Topic);
+        AddValue(command, "@direct_a", channel.DirectA?.ToString());
+        AddValue(command, "@direct_b", channel.DirectB?.ToString());
     }
 
     /// <summary>

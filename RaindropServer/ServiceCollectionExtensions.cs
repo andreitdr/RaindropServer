@@ -294,6 +294,7 @@ public static class ServiceCollectionExtensions
         services.AddRaindropEvents();
         services.TryAddSingleton<ChannelService>();
         services.TryAddSingleton<ChannelLayoutService>();
+        services.TryAddSingleton<DirectMessageService>();
 
         // Text channels.
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IChannelModule, TextChannelModule>());
@@ -487,6 +488,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(driver.CreateMessageUpdateStore(options));
         services.AddSingleton(driver.CreateMessagePinStore(options));
         services.AddSingleton(driver.CreateChannelLayoutStore(options));
+        services.AddSingleton(driver.CreateMemberBlockStore(options));
         services.AddSingleton(driver.CreateAttachmentStore(options));
         services.AddSingleton(driver.CreateReadMarkerStore(options));
         services.AddSingleton(driver.CreateNotificationMuteStore(options));

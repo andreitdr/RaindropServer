@@ -133,12 +133,36 @@ public sealed class ChannelGrpcService : Proto.ChannelService.ChannelServiceBase
 {
     private readonly ChannelService _channels;
     private readonly ChannelLayoutService _layout;
+    private readonly DirectMessageService _direct;
 
-    public ChannelGrpcService(ChannelService channels, ChannelLayoutService layout)
+    public ChannelGrpcService(ChannelService channels, ChannelLayoutService layout, DirectMessageService direct)
     {
         _channels = channels;
         _layout = layout;
+        _direct = direct;
     }
+
+    public override async Task<Proto.OpenDirectResponse> OpenDirect(Proto.OpenDirectRequest request, ServerCallContext context) =>
+        new()
+        {
+            Channel = (await _direct.OpenAsync(context.Session(), Id(request.UserId, "user_id"), context.CancellationToken))
+                .ToProto()
+        };
+
+    public override async Task<Proto.BlockMemberResponse> BlockMember(
+        Proto.BlockMemberRequest request, ServerCallContext context) =>
+        new() { Changed = await _direct.BlockAsync(context.Session(), Id(request.UserId, "user_id"), context.CancellationToken) };
+
+    public override async Task<Proto.UnblockMemberResponse> UnblockMember(
+        Proto.UnblockMemberRequest request, ServerCallContext context) =>
+        new() { Changed = await _direct.UnblockAsync(context.Session(), Id(request.UserId, "user_id"), context.CancellationToken) };
+
+    public override async Task<Proto.ListBlockedResponse> ListBlocked(
+        Proto.ListBlockedRequest request, ServerCallContext context) =>
+        new()
+        {
+            UserIds = { (await _direct.ListBlockedAsync(context.Session(), context.CancellationToken)).Select(Text) }
+        };
 
     public override async Task<Proto.ListChannelsResponse> ListChannels(
         Proto.ListChannelsRequest request, ServerCallContext context)

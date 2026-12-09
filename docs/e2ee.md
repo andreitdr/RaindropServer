@@ -361,7 +361,8 @@ so a key package is wrapped with wire format `key_package`, not bare.
   if a session of it somehow survived.
 - **Access is the membership policy's.** [`IE2eeMembershipPolicy`](../RaindropServer/E2ee/IE2eeMembershipPolicy.cs)
   decides who belongs in a channel's group. By default that is everyone with `view_channel`, plus
-  `connect` for a voice channel. The policy is consulted:
+  `connect` for a voice channel. For a [direct channel](channels.md#direct-messages) it is only its two
+  members, whatever roles anybody holds, the owner included. The policy is consulted:
   - on every request (anybody else gets `channel_not_found`, as elsewhere)
   - for every fan-out
   - for every Welcome delivered

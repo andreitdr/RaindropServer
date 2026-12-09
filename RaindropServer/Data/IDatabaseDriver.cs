@@ -119,6 +119,10 @@ public interface IDatabaseDriver
     IChannelLayoutStore CreateChannelLayoutStore(DatabaseOptions options) =>
         throw new NotSupportedException($"The '{Name}' database driver does not support arranging channels.");
 
+    /// <summary>Creates the persistence for who has blocked whom. Same default as <see cref="CreateDeviceStore"/>.</summary>
+    IMemberBlockStore CreateMemberBlockStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support blocking members.");
+
     /// <summary>
     /// Creates the persistence for attachment records — the encrypted files added to messages. Only the
     /// records: the bytes are kept by an <see cref="IAttachmentStorage"/>. Same default as

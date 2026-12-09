@@ -119,7 +119,8 @@ two have no `raindrop.json` setting; they are on `NotificationOptions`.
 
 A push is the proto3 JSON of `PushPayload` ([RaindropProto](../../RaindropProto/docs/notifications.md)):
 the channel's id and name, the message id, the author's id and name, and the time (to the millisecond),
-plus the tag. It is encrypted with AES-256-GCM under the device's payload key and sent as
+plus the tag. For a [direct message](channels.md#direct-messages) the name is reserved and means nothing, so the
+payload has `direct: true` and the phone says it is a direct message. It is encrypted with AES-256-GCM under the device's payload key and sent as
 `nonce (12 bytes) ‖ ciphertext ‖ tag (16 bytes)`. The gateway, Apple and Google see only that, the
 size, and a **collapse id**: an HMAC-SHA-256 of the channel under the device's key, so a channel's
 pushes replace each other on the phone, and it names the channel to nobody and differs between devices.

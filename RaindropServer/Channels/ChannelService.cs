@@ -234,14 +234,15 @@ public sealed class ChannelService
     /// <summary>Turns a channel and the caller's permissions into the shape sent over the wire.</summary>
     public static ChannelSummary ToSummary(ChannelRecord channel, Permission permissions) => new(
         channel.ChannelId,
-        ChannelTypeNames.Of(channel.Type),
+        channel.IsDirect ? ChannelTypeNames.Direct : ChannelTypeNames.Of(channel.Type),
         channel.Name,
         channel.CreatedBy,
         channel.CreatedAtUtc,
         PermissionNames.Of(permissions),
         channel.Position,
         channel.CategoryId,
-        channel.Topic);
+        channel.Topic,
+        channel.IsDirect ? channel.Participants : null);
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 

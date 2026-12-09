@@ -496,6 +496,7 @@ public sealed record ServerConfig
         options.DefaultHistoryPageSize = Channels.DefaultHistoryPageSize;
         options.MaximumHistoryPageSize = Channels.MaximumHistoryPageSize;
         options.AllowPlaintextMessages = Channels.AllowPlaintextMessages;
+        options.AllowDirectMessages = Channels.AllowDirectMessages;
     }
 
     /// <summary>Applies whether notifications are on, and their push gateway, to the options the server reads.</summary>
@@ -1073,11 +1074,15 @@ public sealed record UserConfig(
 /// Whether members may still post plaintext messages the server can read. Off by default: every
 /// message must be end-to-end encrypted.
 /// </param>
+/// <param name="AllowDirectMessages">
+/// Whether members may write to each other in direct channels only the two of them can see. On by default.
+/// </param>
 public sealed record ChannelConfig(
     int MaximumMessageLength = 4000,
     int DefaultHistoryPageSize = 50,
     int MaximumHistoryPageSize = 200,
-    bool AllowPlaintextMessages = false);
+    bool AllowPlaintextMessages = false,
+    bool AllowDirectMessages = true);
 
 /// <param name="DefaultMemberPermissions">
 /// What the built-in <c>everyone</c> role is created with on a server that has never had one, as

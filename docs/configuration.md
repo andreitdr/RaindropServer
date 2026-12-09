@@ -36,7 +36,8 @@ is how the Docker container is configured without editing the file.
     "maximumMessageLength": 4000,
     "defaultHistoryPageSize": 50,
     "maximumHistoryPageSize": 200,
-    "allowPlaintextMessages": false
+    "allowPlaintextMessages": false,
+    "allowDirectMessages": true
   },
 
   "roles": {
@@ -140,6 +141,10 @@ See [Messages](messages.md) for history paging behavior.
 - `allowPlaintextMessages` — whether the plaintext `send` still works. Off by default: every message
   must be end-to-end encrypted (see [Messages](messages.md#end-to-end-encryption)). Turn it on only for
   clients that cannot encrypt.
+- `allowDirectMessages` — whether members may write to each other in [direct channels](channels.md#direct-messages)
+  only the two of them can see. On by default. Off, the capability `channels.direct.v1` is not advertised,
+  `OpenDirect` is refused with `direct_messages_disabled`, and direct channels already made stay readable but
+  closed to posting.
 
 ### `roles`
 

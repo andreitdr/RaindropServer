@@ -186,7 +186,8 @@ services.AddSingleton(new ServerIdentity(
         // dots and offers no mute, and never asks.
         .. config.Notifications.Enabled ? [ServerIdentity.NotificationsCapability] : Array.Empty<string>(),
         ServerIdentity.HistoryAroundCapability, ServerIdentity.MessageUpdatesCapability, ServerIdentity.TypingCapability,
-        ServerIdentity.PinsCapability, ServerIdentity.ChannelLayoutCapability
+        ServerIdentity.PinsCapability, ServerIdentity.ChannelLayoutCapability,
+        .. config.Channels.AllowDirectMessages ? [ServerIdentity.DirectMessagesCapability] : Array.Empty<string>()
     ]
 });
 var identityFingerprint = ServerCertificate.FormatFingerprint(SHA256.HashData(identityKey.PublicKey));

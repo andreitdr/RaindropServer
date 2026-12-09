@@ -106,6 +106,8 @@ internal static class ToWire
             wire.CategoryId = Text(category);
         if (channel.Topic is { } topic)
             wire.Topic = topic;
+        if (channel.ParticipantIds is { } participants)
+            wire.ParticipantIds.AddRange(participants.Select(Text));
 
         return wire;
     }

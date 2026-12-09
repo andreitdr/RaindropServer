@@ -129,4 +129,10 @@ public sealed record ServerIdentity(
     /// (<c>ChannelService.ArrangeChannels</c> and the calls beside it).
     /// </summary>
     public const string ChannelLayoutCapability = "channels.layout.v1";
+
+    /// <summary>
+    /// Advertised while members may open direct channels (<c>ChannelService.OpenDirect</c>); a server whose
+    /// owner turned direct messages off leaves it out.
+    /// </summary>
+    public const string DirectMessagesCapability = "channels.direct.v1";
 }

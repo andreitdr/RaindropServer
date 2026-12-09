@@ -294,9 +294,14 @@ public sealed class MessageReportService
         output.AddRange(bytes);
     }
 
+    /// <summary>
+    /// Those who moderate <paramref name="channel"/>; for a direct channel, which nobody moderates, those who
+    /// moderate messages server-wide. The reporter chose to show them the text.
+    /// </summary>
     private EventAudience ModeratorsOf(ChannelRecord channel) =>
         async (userId, cancellationToken) =>
-            (await _permissions.GetAsync(userId, channel, cancellationToken)).Allows(Permission.ManageMessages);
+            (await _permissions.GetAsync(userId, channel.IsDirect ? null : channel, cancellationToken))
+            .Allows(Permission.ManageMessages);
 
     private static MessageReportSummary ToSummary(MessageReportRecord r) => new(
         r.ReportId, r.MessageId, r.ChannelId, r.AuthorId, r.SenderDeviceId, r.ReporterId, r.Body, r.Reason,

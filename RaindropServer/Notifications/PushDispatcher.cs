@@ -248,6 +248,8 @@ public sealed class PushDispatcher : BackgroundService, IServerEventHandler<Chan
             writer.WriteString("authorId", message.AuthorId.ToString("D"));
             writer.WriteString("authorName", authorName);
             writer.WriteString("sentAt", Rfc3339(message.SentAtUtc));
+            if (channel.IsDirect)
+                writer.WriteBoolean("direct", true);
             writer.WriteEndObject();
             writer.WriteString("tag", tag);
         });

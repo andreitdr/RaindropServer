@@ -32,6 +32,7 @@ useful end to end:
 | Screen sharing | The `screen_share` permission, screen/window share self-state, a window's own sound that follows the right to speak, a per-call cap on simultaneous shares, and the grant that follows it (`voice.screen.v1`) | [Voice](voice.md#screen-sharing) |
 | E2EE, identity | Identity keys, device certificates, device registration/listing/revocation, identity reset, session binding, sealed key backup, the device-link relay (`e2ee.devices.v1`) | [E2EE](e2ee.md) |
 | E2EE, delivery | The MLS delivery service: groups, one-commit-per-epoch, group info, key packages, Welcomes, roster, sync (`e2ee.delivery.v1`) | [E2EE](e2ee.md#the-delivery-service) |
+| Direct messages | A private text channel per pair of members that not even the owner can see, blocking, an owner's switch (`channels.allowDirectMessages`), `direct` in pushes (`channels.direct.v1`) | [Channels](channels.md#direct-messages) |
 | Push | The bidirectional `EventService.Connect` stream with every event a member may see, heartbeats, resubscribe, plugin events, publisher/transport/handler seams | [Events](events.md) |
 | Notifications | Per-account read markers and unread state, mutes of a channel or the server, all synced to every device through the event stream; encrypted pushes to phones with no open stream, through a push gateway; an owner's switch, off by default (`notifications.enabled`), asked by `deploy.sh`; event streams hidden from presence; reading history around a message and forwards (`notifications.v1`, `history.around.v1`) | [Notifications](notifications.md) |
 | Push gateway | `PushGateway`, run by the owner on their own domain: registers device tokens, forwards pushes to APNs and FCM, stores nothing | [Push gateway](push-gateway.md) |
@@ -58,10 +59,10 @@ each channel's MLS group through this delivery service. See
 - **Server-side search.** The server cannot search encrypted messages, since it cannot read them, so it
   will not. Search is built in the client, on the device, over the messages it has decrypted; the server
   has no part in it. [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#searching)
-- **Direct messages.** Every conversation is a channel on a server.
 - **Per-channel permission overrides.** Permissions are resolved server-wide;
   `RolePermissionResolver` is the single seam where overrides would go, and nothing outside it would
-  change. [Roles & permissions](roles-and-permissions.md)
+  change. Direct channels are the one case, answered in the resolver before any role.
+  [Roles & permissions](roles-and-permissions.md)
 - **Avatars and profiles.** A member is a username and a GUID.
 
 ### Voice

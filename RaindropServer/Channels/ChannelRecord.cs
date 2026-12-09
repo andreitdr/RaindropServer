@@ -39,4 +39,19 @@ public sealed record ChannelRecord
 
     /// <summary>What the channel is about, or null for nothing said. Readable by the server, like the name.</summary>
     public string? Topic { get; init; }
+
+    /// <summary>
+    /// For a direct channel, its two members (the lower id first); null for any other. Only they can see it:
+    /// see <see cref="Roles.RolePermissionResolver"/>.
+    /// </summary>
+    public Guid? DirectA { get; init; }
+
+    /// <inheritdoc cref="DirectA"/>
+    public Guid? DirectB { get; init; }
+
+    /// <summary>A text channel between two members, and nobody else.</summary>
+    public bool IsDirect => DirectA is not null && DirectB is not null;
+
+    /// <summary>A direct channel's two members; empty for any other channel.</summary>
+    public IReadOnlyList<Guid> Participants => IsDirect ? [DirectA!.Value, DirectB!.Value] : [];
 }

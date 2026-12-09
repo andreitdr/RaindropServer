@@ -17,6 +17,7 @@ namespace RaindropServer.Channels;
 /// <param name="Position">Its place in its category; see <see cref="ChannelRecord.Position"/>.</param>
 /// <param name="CategoryId">The category it is in, or null.</param>
 /// <param name="Topic">What it is about, or null.</param>
+/// <param name="ParticipantIds">For a direct channel (type <c>direct</c>), its two members.</param>
 public record ChannelSummary(
     Guid ChannelId,
     string Type,
@@ -26,7 +27,8 @@ public record ChannelSummary(
     IReadOnlyList<string> YourPermissions,
     int Position = 0,
     Guid? CategoryId = null,
-    string? Topic = null);
+    string? Topic = null,
+    IReadOnlyList<Guid>? ParticipantIds = null);
 
 // ── Requests ─────────────────────────────────────────────────────────────────
 

@@ -24,6 +24,12 @@ public sealed class ChannelOptions
     /// </summary>
     public bool AllowPlaintextMessages { get; set; }
 
+    /// <summary>
+    /// Whether members may open direct channels with each other and post in them. On by default. Turned off,
+    /// the direct channels already made stay readable by their two members, and nobody can post in them.
+    /// </summary>
+    public bool AllowDirectMessages { get; set; } = true;
+
     /// <summary>The largest end-to-end encrypted message accepted, in bytes of ciphertext.</summary>
     public int MaximumEncryptedMessageBytes { get; set; } = 64 * 1024;
 

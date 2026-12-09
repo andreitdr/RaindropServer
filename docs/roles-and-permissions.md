@@ -156,7 +156,11 @@ creator nothing, so rename, delete and `manage_messages` need a role like everyt
 build gave a channel's creator those rights, behind `RoleOptions.ChannelCreatorModeratesOwnChannels`;
 both are gone, and the `roles.channelCreatorModeratesOwnChannels` setting is still read but only
 produces a warning.) The resolver's `ChannelRecord?` parameter stays as the place per-channel role
-overrides would go, if ever wanted. Authors deleting their *own* messages is ownership, not a
+overrides would go, if ever wanted. The exception is a **direct channel**: the resolver answers for it before
+any role, `administrator` and the owner included. Anybody but its two members gets nothing; they get
+`view_channel`, and `send_messages` and `attach_files` (if their roles grant them) while
+`channels.allowDirectMessages` is on, their roles allow posting and neither has blocked the other. Nobody manages
+it. See [Direct messages](channels.md#direct-messages). Authors deleting their *own* messages is ownership, not a
 permission, and does not go through the resolver. `MuteMembers` is checked server-wide, because a mute
 for everyone follows its target into every call.
 
