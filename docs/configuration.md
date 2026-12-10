@@ -35,7 +35,8 @@ is how the Docker container is configured without editing the file.
     "maximumMessageLength": 4000,
     "defaultHistoryPageSize": 50,
     "maximumHistoryPageSize": 200,
-    "allowPlaintextMessages": false
+    "allowPlaintextMessages": false,
+    "allowDirectMessages": true
   },
 
   "roles": {
@@ -141,6 +142,10 @@ See [Messages](messages.md) for history paging behavior.
 - `allowPlaintextMessages` — whether the plaintext `send` still works. Off by default: every message
   must be end-to-end encrypted (see [Messages](messages.md#end-to-end-encryption)). Turn it on only for
   clients that cannot encrypt.
+- `allowDirectMessages` — whether members may write to each other in [direct channels](channels.md#direct-messages)
+  only the two of them can see. On by default. Off, the capability `channels.direct.v1` is not advertised,
+  `OpenDirect` is refused with `direct_messages_disabled`, and direct channels already made stay readable but
+  closed to posting.
 
 ### `roles`
 
@@ -335,8 +340,8 @@ shares the allowance, and signing in again does not refill it); anonymous calls 
   negative number is an error, a very low one a warning). Either may be left out to keep its default.
   - `messages`: sending, deleting and reporting messages.
   - `uploads`: `CreateUpload` and `Upload`; a stream counts once, so a resume costs one call.
-  - `changes`: channel and role changes, `ChangeUsername`, and the member-removal and
-    invite calls.
+  - `changes`: channel and role changes (including `SetDisappearingMessages`), `ChangeUsername`, the
+    member-removal and invite calls, and `SetProfile`.
   - `default`: everything else signed in; `EventService.Connect` counts once per stream.
 
 A refusal is `rate_limited` with a `RetryInfo`, and the message says how long to wait. See

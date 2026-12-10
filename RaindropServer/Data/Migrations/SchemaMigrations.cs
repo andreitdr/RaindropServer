@@ -12,7 +12,13 @@ public static class SchemaMigrations
     [
         new Migration0001ServerBans(),
         new Migration0002Invites(),
-        new Migration0003ClearLegacyCredentials()
+        new Migration0003ClearLegacyCredentials(),
+        new Migration0004MessageUpdates(),
+        new Migration0005MessagePins(),
+        new Migration0006ChannelLayout(),
+        new Migration0007DirectMessages(),
+        new Migration0008MemberProfiles(),
+        new Migration0009DisappearingMessages()
     ]);
 
     /// <summary>

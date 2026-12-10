@@ -254,6 +254,8 @@ public static class ServiceCollectionExtensions
         services.AddRaindropEvents();
         services.TryAddSingleton<IPresenceTracker, StreamPresenceTracker>();
         services.TryAddSingleton<MemberService>();
+        services.TryAddSingleton<MemberProfileService>();
+        services.AddServerEventHandler<MemberEvent, ErasedMemberProfileCleanup>();
 
         // Removing members and inviting new ones; the admission policy is the door both rely on.
         services.TryAddSingleton(TimeProvider.System);
@@ -295,15 +297,26 @@ public static class ServiceCollectionExtensions
         services.AddRaindropRoles();
         services.AddRaindropEvents();
         services.TryAddSingleton<ChannelService>();
+        services.TryAddSingleton<ChannelLayoutService>();
+        services.TryAddSingleton<DirectMessageService>();
 
         // Text channels.
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IChannelModule, TextChannelModule>());
         services.TryAddSingleton<TextChannelService>();
         services.TryAddSingleton<MessageReportService>();
+        services.TryAddSingleton<MessageUpdateService>();
+        services.TryAddSingleton<TypingService>();
+        services.TryAddSingleton<MessagePinService>();
+        services.TryAddSingleton<DisappearingMessageService>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DisappearingMessageSweeper>());
 
         // Deleted messages are copied into the database before their text is destroyed. A plugin adds
         // its own IMessageDeletionListener beside this one; it does not replace it.
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IMessageDeletionListener, ArchivingMessageDeletionListener>());
+
+        // A message's updates go when it does.
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IMessageDeletionListener, MessageUpdateDeletionListener>());
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IMessageDeletionListener, MessagePinDeletionListener>());
 
         // Files in messages: refused unless AddRaindropAttachments, or a plugin, registered a store first.
         services.TryAddSingleton<IMessageAttachments, NoMessageAttachments>();
@@ -476,6 +489,11 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(driver.CreateKeyPackageStore(options));
         services.AddSingleton(driver.CreateWelcomeStore(options));
         services.AddSingleton(driver.CreateMessageReportStore(options));
+        services.AddSingleton(driver.CreateMessageUpdateStore(options));
+        services.AddSingleton(driver.CreateMessagePinStore(options));
+        services.AddSingleton(driver.CreateChannelLayoutStore(options));
+        services.AddSingleton(driver.CreateMemberBlockStore(options));
+        services.AddSingleton(driver.CreateMemberProfileStore(options));
         services.AddSingleton(driver.CreateAttachmentStore(options));
         services.AddSingleton(driver.CreateReadMarkerStore(options));
         services.AddSingleton(driver.CreateNotificationMuteStore(options));

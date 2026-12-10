@@ -117,7 +117,15 @@ read), `raindrop_message_reports` (reported encrypted messages, with the text th
 `raindrop_attachments` ([attachments](attachments.md)), and for [notifications](notifications.md)
 `raindrop_read_markers`, `raindrop_notification_mutes` and `raindrop_push_targets`, and, created by the first real
 [migrations](#schema-migrations) rather than the baseline, `raindrop_server_bans` and `raindrop_invites` and
-`raindrop_invite_uses` ([kick, ban and invites](members.md#removing-members-kick-and-ban)).
+`raindrop_invite_uses` ([kick, ban and invites](members.md#removing-members-kick-and-ban)) and
+`raindrop_message_updates` ([edits and reactions](messages.md#edits-reactions-and-replies)),
+`raindrop_message_pins` ([pinned messages](messages.md#pinned-messages)) and `raindrop_channel_categories`
+([categories](channels.md#order-categories-and-topics); the same migration adds `sort_order`, `category_id` and
+`topic` columns to `raindrop_channels`) and `raindrop_member_blocks` ([direct messages](channels.md#direct-messages);
+the same migration adds `direct_a` and `direct_b` columns to `raindrop_channels`) and
+`raindrop_member_profiles` ([member profiles](members.md#profiles)); [disappearing messages](messages.md#disappearing-messages)
+add columns to existing tables (`disappear_after_seconds` on `raindrop_channels`, `expires_at` on
+`raindrop_encrypted_messages` and `raindrop_message_updates`).
 
 `CreateDeviceStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
@@ -222,7 +230,8 @@ now on is a numbered migration in
 SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (default `true`; return
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
-enforces it). `All` holds `0001_server_bans`, `0002_invites` and `0003_clear_legacy_credentials` so far. A migration that creates a table must also have that table in
+enforces it). `All` holds `0001_server_bans`, `0002_invites`, `0003_clear_legacy_credentials`, `0004_message_updates`,
+`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles` and `0009_disappearing_messages` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -239,10 +248,26 @@ fails otherwise.
   column and the table stay, empty and unused, because the frozen baseline would create the table again on
   every start. **It cannot be reversed**: going back to an older build, which expects passwords and backups,
   needs a database backup taken before this one ran.
+- `0004_message_updates` creates `raindrop_message_updates(update_id PK, message_id, channel_id, author_id,
+  device_id, epoch, ciphertext, sent_at)`, with indexes on `(message_id, sent_at)` and
+  `(channel_id, sent_at, update_id)`: one row per edit or reaction, which the server cannot tell apart.
+- `0005_message_pins` creates `raindrop_message_pins(message_id PK, channel_id, pinned_by, pinned_at)`, with an
+  index on `(channel_id, pinned_at)`: one row per pinned message.
+- `0006_channel_layout` adds `sort_order` (default 0), `category_id` and `topic` to `raindrop_channels`, and
+  creates `raindrop_channel_categories(category_id PK, name, sort_order, created_at)`.
+- `0007_direct_messages` adds `direct_a` and `direct_b` (nullable user ids) to `raindrop_channels`, set only on
+  a direct channel, and creates `raindrop_member_blocks(blocker_id, blocked_id PK, created_at)`.
+- `0008_member_profiles` creates `raindrop_member_profiles(user_id PK, sealed_profile, updated_at)`: one row per
+  member with a profile, the blob being sealed on the member's device.
+- `0009_disappearing_messages` adds `disappear_after_seconds` (nullable) to `raindrop_channels`, and a nullable
+  `expires_at` to `raindrop_encrypted_messages` and to `raindrop_message_updates`, with an index on
+  `raindrop_encrypted_messages(expires_at)` that the sweep reads.
 
-`IDatabaseDriver` gained `CreateServerBanStore` and `CreateInviteStore` (`IServerBanStore`, `IInviteStore`), with
+`IDatabaseDriver` also gained `CreateMemberProfileStore` (`IMemberProfileStore`, `RelationalMemberProfileStore`), with the
+same refusing default, and `CreateMessagePinStore` and `CreateChannelLayoutStore` (`IMessagePinStore`,
+`IChannelLayoutStore`; `RelationalMessagePinStore`, `RelationalChannelLayoutStore`). It gained `CreateServerBanStore`, `CreateInviteStore` and `CreateMessageUpdateStore` (`IServerBanStore`, `IInviteStore`, `IMessageUpdateStore`), with
 the same refusing defaults as `CreateDeviceStore`, so an older third-party driver loads and fails only when
-moderation is used. `RelationalDatabaseDriver` implements them (`RelationalServerBanStore`,
+moderation or message updates are used. `RelationalDatabaseDriver` implements them (`RelationalServerBanStore`,
 `RelationalInviteStore`) and `AddRaindropDatabase` registers them; a driver deriving from it needs nothing more,
 as the statements come from the migrations. Spending an invite is one conditional
 `UPDATE … SET uses = uses + 1 WHERE <usable>`, and replacing a ban is one statement per account.

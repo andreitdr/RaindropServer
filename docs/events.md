@@ -67,15 +67,22 @@ which is how a plugin adds its own. `ProtobufEventEncoder` maps each built-in na
 | `ready` (`ready`) | `ReadyEvent`: user id, protocol version, heartbeat interval | the new connection, first; again after a `Resubscribe` |
 | `message_created` (`message.created`) | `ChannelMessage`, as in history, with `attachments` when it carries [files](attachments.md) | members who can see the channel |
 | `message_deleted` (`message.deleted`) | `ChannelMessage`: the tombstone, no content, `deleted` | members who can see the channel |
+| `message_updated` (`message.updated`) | `MessageUpdate`: an edit or a reaction (the server cannot tell which), its ciphertext, sender and time. Not a message: no unread, no push. See [Messages](messages.md#edits-reactions-and-replies) | members who can see the channel |
+| `message_update_removed` (`message.update_removed`) | `MessageUpdateRemovedEvent`: channel, message and update ids | members who can see the channel |
+| `typing` (`typing`) | `TypingEvent`: channel and user id. Somebody is writing; nothing stored, never to the writer. See [Messages](messages.md#typing) | members who can see the channel, except the writer |
+| `pins_updated` (`pins.updated`) | `PinsEvent`: channel id and all of its `MessagePin`s, most recently pinned first. See [Messages](messages.md#pinned-messages) | members who can see the channel |
 | `message_reported` (`message.reported`) | `MessageReport`: an encrypted message a member reported, its text proven by the author's attestation. See [Messages](messages.md#reporting-an-encrypted-message) | members with `manage_messages` in the channel |
 | `channel_created` (`channel.created`) | `Channel`, with the **recipient's own** `your_permissions` | members who can see it |
 | `channel_renamed` (`channel.renamed`) | `Channel`, with the recipient's own `your_permissions` | members who can see it |
+| `channel_updated` (`channel.updated`) | `Channel` with its new topic, and the recipient's own `your_permissions`. See [Channels](channels.md#order-categories-and-topics). Also sent when a channel's [disappearing-messages timer](messages.md#disappearing-messages) changes | members who can see it |
+| `channel_layout` (`channel.layout`) | `ChannelLayout`: every category and where each channel the recipient can see sits. Sent whenever channels or categories are moved, added, renamed or removed | everyone, each with the channels they can see |
 | `channel_deleted` (`channel.deleted`) | `ChannelDeletedEvent` | members who could see it |
 | `member_joined` (`member.joined`) | `MemberEvent`: registered or rejoined | everyone |
 | `member_renamed` (`member.renamed`) | `MemberEvent` | everyone |
 | `member_left` (`member.left`) | `MemberEvent`; no username once erased. `reason` is `left`, `kicked` or `banned` (an open string; absent from an older server means `left`). Also sent when a moderator [removes a member](members.md#removing-members-kick-and-ban) | everyone |
 | `member_presence` (`member.presence`) | `MemberPresenceEvent`: `PRESENCE_ONLINE` / `PRESENCE_OFFLINE` | everyone |
 | `member_roles` (`member.roles`) | `MemberRolesEvent` | everyone |
+| `member_profile` (`member.profile`) | `MemberProfileEvent`: user id and `updated_at`, absent when the profile was removed. Fetch it again with `GetProfiles`. See [Members](members.md#profiles) | everyone |
 | `role_created` / `role_updated` (`role.created` / `role.updated`) | `Role` | everyone |
 | `role_deleted` (`role.deleted`) | `RoleDeletedEvent` | everyone |
 | `voice_state` (`voice.state`) | `VoiceParticipant`: somebody joined a call, or their state in it changed; merge on `(channel_id, user_id)` | members who can see the channel, and the member themselves |

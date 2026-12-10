@@ -16,6 +16,7 @@ page covers what the server *does* hold and do:
 | Identity layer | Implemented (this page) |
 | MLS delivery service | Implemented (this page) |
 | Encrypted text messages | Implemented — see [Messages](messages.md#end-to-end-encryption) |
+| Encrypted message updates (edits, reactions) | Implemented — see [Messages](messages.md#edits-reactions-and-replies) |
 | Encrypted voice | Implemented — see [Voice](voice.md#end-to-end-encrypted-calls) |
 | Encrypted camera video | Implemented, on the same key — see [Voice](voice.md#camera-video) |
 | Encrypted screen sharing | Implemented, on the same key — see [Voice](voice.md#screen-sharing) |
@@ -89,6 +90,13 @@ that device learns every server the person is on at once, before it can sign in 
 (32 lower-case hex characters), unique per server, and what comes back opens only with that key. A lookup
 id already in use by another account is refused (`invalid_vault`). Limits: sealed root 256 bytes, vault
 `E2eeOptions.MaximumVaultBytes` (256 KiB).
+
+**Member profiles.** A member's picture and "about" line (`MemberService.SetProfile`, see
+[Members](members.md#profiles)) are sealed on the device in RaindropCrypto's `RDPF` format
+(`RaindropCrypto/docs/wire-contracts.md#member-profile`) and opaque here: the server only checks the size (64 KiB).
+The key is derived from the root secret and this server's identity key (context
+`raindrop/root/profile-key/v1\n`), and reaches other members inside encrypted messages as
+`MessagePayload.profile_key`, which the server never sees.
 
 **Authenticator.** The recovery words are enough to derive an account's identity key, and so to certify a
 new device. An authenticator (RFC 6238 TOTP: SHA-1, 30 s, six digits — `Security/Totp.cs`) is the second
@@ -330,7 +338,8 @@ so a key package is wrapped with wire format `key_package`, not bare.
   if a session of it somehow survived.
 - **Access is the membership policy's.** [`IE2eeMembershipPolicy`](../RaindropServer/E2ee/IE2eeMembershipPolicy.cs)
   decides who belongs in a channel's group. By default that is everyone with `view_channel`, plus
-  `connect` for a voice channel. The policy is consulted:
+  `connect` for a voice channel. For a [direct channel](channels.md#direct-messages) it is only its two
+  members, whatever roles anybody holds, the owner included. The policy is consulted:
   - on every request (anybody else gets `channel_not_found`, as elsewhere)
   - for every fan-out
   - for every Welcome delivered

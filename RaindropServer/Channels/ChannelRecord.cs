@@ -27,4 +27,36 @@ public sealed record ChannelRecord
 
     /// <summary>When the channel was created.</summary>
     public required DateTime CreatedAtUtc { get; init; }
+
+    /// <summary>
+    /// Its place among the channels of its category (or of those in none), lowest first; ties go by name.
+    /// Changed only by <see cref="IChannelLayoutStore.ArrangeAsync"/>.
+    /// </summary>
+    public int Position { get; init; }
+
+    /// <summary>The category it is in, or null for none. Changed only through <see cref="IChannelLayoutStore"/>.</summary>
+    public Guid? CategoryId { get; init; }
+
+    /// <summary>What the channel is about, or null for nothing said. Readable by the server, like the name.</summary>
+    public string? Topic { get; init; }
+
+    /// <summary>
+    /// For a direct channel, its two members (the lower id first); null for any other. Only they can see it:
+    /// see <see cref="Roles.RolePermissionResolver"/>.
+    /// </summary>
+    public Guid? DirectA { get; init; }
+
+    /// <inheritdoc cref="DirectA"/>
+    public Guid? DirectB { get; init; }
+
+    /// <summary>A text channel between two members, and nobody else.</summary>
+    public bool IsDirect => DirectA is not null && DirectB is not null;
+
+    /// <summary>
+    /// How long a message sent here now lasts, in seconds; null when messages stay (schema migration 9).
+    /// </summary>
+    public int? DisappearAfterSeconds { get; init; }
+
+    /// <summary>A direct channel's two members; empty for any other channel.</summary>
+    public IReadOnlyList<Guid> Participants => IsDirect ? [DirectA!.Value, DirectB!.Value] : [];
 }

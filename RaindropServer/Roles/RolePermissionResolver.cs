@@ -18,12 +18,21 @@ public sealed class RolePermissionResolver : IPermissionResolver
     private readonly IRoleStore _roles;
     private readonly IUserStore _users;
     private readonly RolePermissionCache _cache;
+    private readonly IMemberBlockStore? _blocks;
+    private readonly ChannelOptions? _options;
 
-    public RolePermissionResolver(IRoleStore roles, IUserStore users, RolePermissionCache cache)
+    public RolePermissionResolver(
+        IRoleStore roles,
+        IUserStore users,
+        RolePermissionCache cache,
+        IMemberBlockStore? blocks = null,
+        ChannelOptions? options = null)
     {
         _roles = roles;
         _users = users;
         _cache = cache;
+        _blocks = blocks;
+        _options = options;
     }
 
     /// <inheritdoc />
@@ -39,7 +48,32 @@ public sealed class RolePermissionResolver : IPermissionResolver
         if (user is null || user.Status != UserStatus.Active)
             return Permission.None;
 
-        return (await GetServerWideAsync(userId, cancellationToken)).Expand();
+        var serverWide = (await GetServerWideAsync(userId, cancellationToken)).Expand();
+        return channel is { IsDirect: true }
+            ? await DirectAsync(userId, channel, serverWide, cancellationToken)
+            : serverWide;
+    }
+
+    /// <summary>
+    /// A direct channel answers before any role, administrator included: anybody but its two members gets
+    /// nothing, so they cannot see it, read it, hear of it or join its encryption group. Its members may see
+    /// it always, and post (with files, if their roles allow them files) while the server allows direct
+    /// messages, their roles let them post, and neither has blocked the other. Nobody manages it.
+    /// </summary>
+    private async Task<Permission> DirectAsync(
+        Guid userId, ChannelRecord channel, Permission serverWide, CancellationToken cancellationToken)
+    {
+        if (!channel.Participants.Contains(userId))
+            return Permission.None;
+
+        var granted = Permission.ViewChannel;
+        if ((_options?.AllowDirectMessages ?? true)
+            && serverWide.Allows(Permission.SendMessages)
+            && !(_blocks is not null
+                 && await _blocks.EitherBlockedAsync(channel.DirectA!.Value, channel.DirectB!.Value, cancellationToken)))
+            granted |= Permission.SendMessages | (serverWide & Permission.AttachFiles);
+
+        return granted;
     }
 
     /// <summary>

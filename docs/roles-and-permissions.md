@@ -33,10 +33,10 @@ name, not as that number (see [Storage](#storage)). The permissions today:
 | `Speak` | `speak` | Talk in voice channels (without it, a member joins as a listener) |
 | `Video` | `video` | Turn their camera on in voice channels. Separate from `speak`, so a member can be heard without being seen; the media server refuses their camera without it |
 | `ScreenShare` | `screen_share` | Share a screen or a window in voice channels. Separate from `video`; the media server refuses their share without it, and a window's sound additionally needs them to be able to speak |
-| `ManageMessages` | `manage_messages` | Delete other members' messages |
+| `ManageMessages` | `manage_messages` | Delete other members' messages, and pin and unpin messages |
 | `MuteMembers` | `mute_members` | Mute other members in voice channels, for everyone — checked server-wide, never per channel |
 | `CreateChannels` | `create_channels` | Create new channels on this server |
-| `RenameChannels` | `rename_channels` | Rename existing channels |
+| `RenameChannels` | `rename_channels` | Rename channels, set their topics, and arrange them in order and in categories |
 | `DeleteChannels` | `delete_channels` | Delete channels, and everything inside them. Also what makes somebody a manager of a channel's end-to-end encrypted group: reset it without a report, read who reset it and whose commit broke it, and ban a device or account from it ([E2EE](e2ee.md#recovering-a-broken-group)) |
 | `ManageRoles` | `manage_roles` | Create roles and hand them out to members |
 | `KickMembers` | `kick_members` | Kick a member off the server for a while, and lift a kick (category `moderation`). Not a default member permission. See [Members](members.md#removing-members-kick-and-ban) |
@@ -162,7 +162,11 @@ creator nothing, so rename, delete and `manage_messages` need a role like everyt
 build gave a channel's creator those rights, behind `RoleOptions.ChannelCreatorModeratesOwnChannels`;
 both are gone, and the `roles.channelCreatorModeratesOwnChannels` setting is still read but only
 produces a warning.) The resolver's `ChannelRecord?` parameter stays as the place per-channel role
-overrides would go, if ever wanted. Authors deleting their *own* messages is ownership, not a
+overrides would go, if ever wanted. The exception is a **direct channel**: the resolver answers for it before
+any role, `administrator` and the owner included. Anybody but its two members gets nothing; they get
+`view_channel`, and `send_messages` and `attach_files` (if their roles grant them) while
+`channels.allowDirectMessages` is on, their roles allow posting and neither has blocked the other. Nobody manages
+it. See [Direct messages](channels.md#direct-messages). Authors deleting their *own* messages is ownership, not a
 permission, and does not go through the resolver. `MuteMembers` is checked server-wide, because a mute
 for everyone follows its target into every call.
 

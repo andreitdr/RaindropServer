@@ -157,7 +157,7 @@ public static class PermissionNames
         (Permission.Video, Video, "Video", Categories.Voice, "Turn their camera on in voice channels."),
         (Permission.ScreenShare, ScreenShare, "Share screen", Categories.Voice, "Share their screen or a window in voice channels."),
         (Permission.CreateChannels, CreateChannels, "Create channels", Categories.Channels, "Create new channels on this server."),
-        (Permission.RenameChannels, RenameChannels, "Rename channels", Categories.Channels, "Rename existing channels."),
+        (Permission.RenameChannels, RenameChannels, "Rename channels", Categories.Channels, "Rename channels, set their topics, and arrange them in order and in categories."),
         (Permission.DeleteChannels, DeleteChannels, "Delete channels", Categories.Channels, "Delete channels, and everything inside them."),
         (Permission.ManageMessages, ManageMessages, "Manage messages", Categories.Moderation, "Delete other members' messages."),
         (Permission.MuteMembers, MuteMembers, "Mute members", Categories.Moderation, "Mute other members in voice channels, for everyone."),

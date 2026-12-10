@@ -24,6 +24,12 @@ public sealed class ChannelOptions
     /// </summary>
     public bool AllowPlaintextMessages { get; set; }
 
+    /// <summary>
+    /// Whether members may open direct channels with each other and post in them. On by default. Turned off,
+    /// the direct channels already made stay readable by their two members, and nobody can post in them.
+    /// </summary>
+    public bool AllowDirectMessages { get; set; } = true;
+
     /// <summary>The largest end-to-end encrypted message accepted, in bytes of ciphertext.</summary>
     public int MaximumEncryptedMessageBytes { get; set; } = 64 * 1024;
 
@@ -32,6 +38,13 @@ public sealed class ChannelOptions
     /// of this many past epochs, so a message sent just before a commit still decrypts after it.
     /// </summary>
     public int MaximumPastEpochs { get; set; } = 2;
+
+    /// <summary>How many to return to a client that asked for <paramref name="requested"/>.</summary>
+    internal int PageSize(int? requested) => requested switch
+    {
+        null or <= 0 => DefaultHistoryPageSize,
+        int n => Math.Min(n, MaximumHistoryPageSize)
+    };
 
     /// <summary>Reports message and history rules that are impossible, or that contradict each other.</summary>
     public void Validate(ConfigurationReport report)

@@ -15,6 +15,9 @@ the code:
   audio carried by a LiveKit sidecar; see [Voice](voice.md). On a server with no media server
   configured they can still be created, but joining one is refused with `voice_unavailable`.
 
+A third kind appears on the wire, the **direct** channel (see [Direct messages](#direct-messages)). Inside it
+is a text channel.
+
 ## Shared vs. per-type code
 
 `RaindropServer/Channels/` holds what every channel has in common: the record
@@ -22,7 +25,8 @@ the code:
 ([`ChannelNamePolicy.cs`](../RaindropServer/Channels/ChannelNamePolicy.cs)), the type enum
 ([`ChannelType.cs`](../RaindropServer/Channels/ChannelType.cs)), and
 [`ChannelService`](../RaindropServer/Channels/ChannelService.cs) for the lifecycle: create, list, get,
-rename, delete.
+rename, delete. [`ChannelLayoutService`](../RaindropServer/Channels/ChannelLayout.cs) holds the
+[order, categories and topics](#order-categories-and-topics).
 
 `RaindropServer/Channels/Text/` holds everything true only of text channels — see
 [Messages](messages.md). `RaindropServer/Channels/Voice/` holds everything true only of voice
@@ -63,6 +67,72 @@ Channel names are unique per server, on a lower-cased `name_normalized` column w
 ([`ChannelNamePolicy`](../RaindropServer/Channels/ChannelNamePolicy.cs)) as usernames
 (see [Users](users.md)).
 
+## Order, categories and topics
+
+A server's channels have an order, can be grouped under categories, and can each have a topic. Capability
+`channels.layout.v1`, always advertised. The server can read all of it, like channel names.
+
+- **Order.** `ListChannels` returns the channels in no category first, then each category's channels in the
+  categories' order. Within each group the order is by `position`, then name. A new channel goes at the end
+  of those in no category. A server without the capability returns no categories and orders by name.
+- **Categories.** A category has an id, a name and a `position`. Every member sees every category, whatever
+  channels they can see. A server has at most 50, and names are 1 to 64 characters with no control
+  characters (`invalid_category_name`, `too_many_categories`). Deleting a category leaves its channels in
+  no category. Names need not be unique.
+- **Topics.** At most 1024 characters. Control characters, line breaks included, become spaces, and an
+  empty topic clears it (`topic_too_long`).
+- **Arranging.** `ArrangeChannels` takes channel placements (channel, category or none, position) and
+  category placements (category, position). Only what is named moves. At most 500 of each per call, no
+  channel or category named twice, positions 0 to 100000 (`invalid_arrangement`). An unknown category is
+  `category_not_found`. The change is all or nothing.
+- **Permission.** All five calls (`SetChannelTopic`, `ArrangeChannels`, `CreateCategory`,
+  `RenameCategory`, `DeleteCategory`) need `RenameChannels`, server-wide. There is no permission of its
+  own. They use the `changes` rate-limit class.
+- **Events.** A topic change sends `channel.updated` (the channel, with the recipient's own permissions).
+  Every other change sends `channel.layout`, built per recipient: all categories, and the placements of the
+  channels that member can see.
+- **Storage.** `raindrop_channels` gained `sort_order`, `category_id` and `topic`, and
+  `raindrop_channel_categories` holds the categories (migration 6). `RelationalChannelStore.UpdateAsync`
+  writes only the name and topic; order and category are written by `IChannelLayoutStore`.
+
+## Direct messages
+
+A direct channel is a text channel between two members, and nobody else. Capability `channels.direct.v1`,
+advertised only while `channels.allowDirectMessages` is on (the default). Code:
+[`Channels/DirectMessages.cs`](../RaindropServer/Channels/DirectMessages.cs).
+
+- **One per pair.** `OpenDirect` makes it the first time and returns the same one after. Inside it is a
+  `ChannelRecord` of type text with `DirectA` and `DirectB` set (the lower id first). On the wire its type is
+  `direct` and `participant_ids` holds the two members.
+- **Its name.** Reserved: `@dm:` and 32 hex characters of a SHA-256 over both ids. `ChannelNamePolicy` can
+  never produce a name starting with `@`, so no channel can take it first. It means nothing to a client, which
+  shows the other member's name.
+- **Opening.** Needs `send_messages` and the switch on (`direct_messages_disabled`). The other must be an
+  active member (`member_not_found`), and not oneself (`invalid_direct`). If both open it at once, one wins
+  and both get the same channel.
+- **Who sees it.** Only its two members. `RolePermissionResolver` answers for a direct channel before any
+  role, so the owner and administrators get nothing: they cannot list, read, post to or join it, hear of it,
+  or be pushed its messages. Every audience, the encryption group's roster, key-package claims and pushes ask
+  the resolver, so all of them follow. Its members always get `view_channel`, and `send_messages` (and
+  `attach_files`, if their roles give it) while direct messages are on, their roles allow posting and neither
+  has blocked the other. Nobody manages it, so no one can rename or delete it, or pin in it.
+- **Blocking.** `BlockMember` stops a member writing to the caller, and the caller to them. It is silent and
+  works both ways, and the channel stays, readable. Blocking or unblocking sends the pair `channel.updated`,
+  each with their own permissions, so a composer closes or opens; the one blocked is not told why.
+  `UnblockMember` of a member not blocked is not an error. `ListBlocked` gives the caller's own blocks.
+  They are stored in `raindrop_member_blocks` (migration 7).
+- **Turning it off.** With `channels.allowDirectMessages` off, the capability is not advertised and
+  `OpenDirect` is refused. Direct channels already made stay readable by their two members, and nobody can
+  post in them.
+- **Outside the layout.** A direct channel is in no category and has no position. `ArrangeChannels` refuses
+  one (`invalid_direct`).
+- **Reports.** A report from a direct channel goes to holders of `manage_messages` server-wide, since nobody
+  moderates the channel itself. The reporter chose to show them the text.
+- **What the server knows.** Who talks to whom, and when. Never what: the messages are end-to-end encrypted
+  like any other.
+- **Older apps.** An app that does not know the type `direct` lists it as an unknown type and hides it.
+- **Rate limits.** `OpenDirect`, `BlockMember` and `UnblockMember` use the `changes` class.
+
 ## Permissions
 
 Channels own no permission rules of their own: every check goes through the single
@@ -74,7 +144,7 @@ resolver once and hands the answer down to the type's own service:
 | Operation | Permission needed |
 |---|---|
 | Post a message | `SendMessages` |
-| Rename a channel | `RenameChannels` |
+| Rename a channel, set its topic, arrange channels and categories | `RenameChannels` |
 | Delete a channel | `DeleteChannels` — its messages are archived first |
 | Remove somebody else's message | `ManageMessages` (deleting your *own* needs no permission) |
 
@@ -94,6 +164,16 @@ All authenticated. `raindrop.v1.ChannelService`:
 | `CreateChannel` | Create a channel of a given type: `text` or `voice` |
 | `GetChannel` | One channel, and what the caller may do in it |
 | `RenameChannel` | Rename it — needs `RenameChannels` |
+| `SetChannelTopic` | Set or clear a channel's topic — needs `RenameChannels` |
+| `ArrangeChannels` | Put channels and categories in order, and channels in categories — needs `RenameChannels` |
+| `CreateCategory` | Add a category, at the end — needs `RenameChannels` |
+| `RenameCategory` | Rename a category — needs `RenameChannels` |
+| `DeleteCategory` | Remove a category; its channels stay, in none — needs `RenameChannels` |
+| `OpenDirect` | The direct channel with a member, made the first time — needs `SendMessages` and `channels.allowDirectMessages` |
+| `BlockMember` | Stop a member and the caller writing to each other in direct messages |
+| `UnblockMember` | Lift a block |
+| `ListBlocked` | Whom the caller has blocked |
+| `SetDisappearingMessages` | Make messages sent from now on disappear after a day, a week or four weeks, or stop (`seconds` 0) — needs `ManageMessages`, or being a member of a direct channel; see [Messages](messages.md#disappearing-messages) |
 | `DeleteChannel` | Delete it and everything in it — needs `DeleteChannels`. The messages are [copied to the archive](messages.md#the-deleted-message-archive) first |
 
 Messages (`TextChannelService`) are documented in [Messages](messages.md), and calls (`VoiceService`)
@@ -104,26 +184,30 @@ in [Voice](voice.md).
 Defined in [`RaindropServer/Channels/ChannelContracts.cs`](../RaindropServer/Channels/ChannelContracts.cs);
 on the wire a channel is `raindrop.v1.Channel`, its type an open string:
 
-- `ChannelSummary(ChannelId, Type, Name, CreatedBy, CreatedAtUtc, YourPermissions)` — `Type` is `text`
-  or `voice`.
+- `ChannelSummary(ChannelId, Type, Name, CreatedBy, CreatedAtUtc, YourPermissions, Position, CategoryId?,
+  Topic?, ParticipantIds?, DisappearAfterSeconds?)` — `Type` is `text`, `voice` or `direct`; `ParticipantIds` is set only for `direct`;
+  `DisappearAfterSeconds` is set while the channel's messages [disappear](messages.md#disappearing-messages).
 - `CreateChannelRequest(Type, Name)`
 - `ChannelRequest(ChannelId)`
 - `RenameChannelRequest(ChannelId, Name)`
-- `ChannelListResponse(Channels)` — ordered by name.
+- `ChannelListResponse(Channels, Categories?)` — channels in the server's order, with every category.
 - `ChannelDeletedResponse(ChannelId, Message)`
 
 ### Error codes
 
 On top of the [user error codes](users.md#error-codes): `invalid_channel_type`,
 `channel_type_unsupported`, `invalid_channel_name`, `channel_name_taken`, `channel_not_found`,
-`wrong_channel_type`, `missing_permission`. Voice adds its own — see [Voice](voice.md#voice-api).
+`wrong_channel_type`, `missing_permission`, and for the layout `topic_too_long`, `invalid_category_name`,
+`category_not_found`, `too_many_categories`, `invalid_arrangement`, and for direct messages
+`direct_messages_disabled`, `invalid_direct` and `member_not_found`, and `invalid_disappearing_time`. Voice adds its own — see [Voice](voice.md#voice-api).
 
 ## Related
 
 - [Messages](messages.md) — the text-channel-specific domain and its API.
 - [Voice](voice.md) — the voice-channel-specific domain and its API.
-- [Events](events.md) — `channel.created`, `channel.renamed` and `channel.deleted`, each sent only to
-  members who can see the channel, with their own `yourPermissions`. `ChannelService.AudienceFor` is
+- [Events](events.md) — `channel.created`, `channel.renamed`, `channel.updated` and `channel.deleted`, each sent only to
+  members who can see the channel, with their own `yourPermissions` (`channel.layout` goes to everyone, with the channels each can see).
+  `ChannelService.AudienceFor` is
   the audience every event about a channel uses, plugins' included.
 - [Roles & permissions](roles-and-permissions.md) — where every permission check actually happens.
 - The client's [channels feature doc](../../RaindropClient/docs/channels.md).

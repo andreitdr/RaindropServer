@@ -132,15 +132,108 @@ public sealed class RoleGrpcService : Proto.RoleService.RoleServiceBase
 public sealed class ChannelGrpcService : Proto.ChannelService.ChannelServiceBase
 {
     private readonly ChannelService _channels;
+    private readonly ChannelLayoutService _layout;
+    private readonly DirectMessageService _direct;
+    private readonly DisappearingMessageService _disappearing;
 
-    public ChannelGrpcService(ChannelService channels) => _channels = channels;
+    public ChannelGrpcService(
+        ChannelService channels, ChannelLayoutService layout, DirectMessageService direct,
+        DisappearingMessageService disappearing)
+    {
+        _channels = channels;
+        _layout = layout;
+        _direct = direct;
+        _disappearing = disappearing;
+    }
+
+    public override async Task<Proto.SetDisappearingMessagesResponse> SetDisappearingMessages(
+        Proto.SetDisappearingMessagesRequest request, ServerCallContext context) =>
+        new()
+        {
+            Channel = (await _disappearing.SetAsync(context.Session(), Id(request.ChannelId, "channel_id"),
+                request.Seconds > int.MaxValue ? -1 : (int)request.Seconds, context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.OpenDirectResponse> OpenDirect(Proto.OpenDirectRequest request, ServerCallContext context) =>
+        new()
+        {
+            Channel = (await _direct.OpenAsync(context.Session(), Id(request.UserId, "user_id"), context.CancellationToken))
+                .ToProto()
+        };
+
+    public override async Task<Proto.BlockMemberResponse> BlockMember(
+        Proto.BlockMemberRequest request, ServerCallContext context) =>
+        new() { Changed = await _direct.BlockAsync(context.Session(), Id(request.UserId, "user_id"), context.CancellationToken) };
+
+    public override async Task<Proto.UnblockMemberResponse> UnblockMember(
+        Proto.UnblockMemberRequest request, ServerCallContext context) =>
+        new() { Changed = await _direct.UnblockAsync(context.Session(), Id(request.UserId, "user_id"), context.CancellationToken) };
+
+    public override async Task<Proto.ListBlockedResponse> ListBlocked(
+        Proto.ListBlockedRequest request, ServerCallContext context) =>
+        new()
+        {
+            UserIds = { (await _direct.ListBlockedAsync(context.Session(), context.CancellationToken)).Select(Text) }
+        };
 
     public override async Task<Proto.ListChannelsResponse> ListChannels(
         Proto.ListChannelsRequest request, ServerCallContext context)
     {
         var channels = await _channels.ListAsync(context.Session(), context.CancellationToken);
-        return new Proto.ListChannelsResponse { Channels = { channels.Channels.Select(channel => channel.ToProto()) } };
+        return new Proto.ListChannelsResponse
+        {
+            Channels = { channels.Channels.Select(channel => channel.ToProto()) },
+            Categories = { (channels.Categories ?? []).Select(category => category.ToProto()) }
+        };
     }
+
+    public override async Task<Proto.SetChannelTopicResponse> SetChannelTopic(
+        Proto.SetChannelTopicRequest request, ServerCallContext context) =>
+        new()
+        {
+            Channel = (await _layout.SetTopicAsync(context.Session(),
+                new SetChannelTopicRequest(Id(request.ChannelId, "channel_id"), request.Topic),
+                context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.ArrangeChannelsResponse> ArrangeChannels(
+        Proto.ArrangeChannelsRequest request, ServerCallContext context) =>
+        new()
+        {
+            Layout = (await _layout.ArrangeAsync(context.Session(),
+                new ArrangeChannelsRequest(
+                    request.Channels.Select(placement => new ChannelPlacement(
+                        Id(placement.ChannelId, "channel_id"),
+                        placement.HasCategoryId ? Id(placement.CategoryId, "category_id") : null,
+                        placement.Position)).ToList(),
+                    request.Categories.Select(placement => new CategoryPlacement(
+                        Id(placement.CategoryId, "category_id"), placement.Position)).ToList()),
+                context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.CreateCategoryResponse> CreateCategory(
+        Proto.CreateCategoryRequest request, ServerCallContext context) =>
+        new()
+        {
+            Category = (await _layout.CreateCategoryAsync(context.Session(), request.Name, context.CancellationToken))
+                .ToProto()
+        };
+
+    public override async Task<Proto.RenameCategoryResponse> RenameCategory(
+        Proto.RenameCategoryRequest request, ServerCallContext context) =>
+        new()
+        {
+            Category = (await _layout.RenameCategoryAsync(context.Session(),
+                Id(request.CategoryId, "category_id"), request.Name, context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.DeleteCategoryResponse> DeleteCategory(
+        Proto.DeleteCategoryRequest request, ServerCallContext context) =>
+        new()
+        {
+            Changed = await _layout.DeleteCategoryAsync(context.Session(),
+                Id(request.CategoryId, "category_id"), context.CancellationToken)
+        };
 
     public override async Task<Proto.GetChannelResponse> GetChannel(Proto.GetChannelRequest request, ServerCallContext context) =>
         new()
@@ -176,15 +269,23 @@ public sealed class ChannelGrpcService : Proto.ChannelService.ChannelServiceBase
     }
 }
 
-/// <summary>Messages in text channels; every rule is <see cref="TextChannelService"/>'s and <see cref="MessageReportService"/>'s.</summary>
+/// <summary>Messages in text channels; every rule is <see cref="TextChannelService"/>'s, <see cref="MessageUpdateService"/>'s and <see cref="MessageReportService"/>'s.</summary>
 public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChannelServiceBase
 {
     private readonly TextChannelService _text;
+    private readonly MessageUpdateService _updates;
     private readonly MessageReportService _reports;
+    private readonly TypingService _typing;
+    private readonly MessagePinService _pins;
 
-    public TextChannelGrpcService(TextChannelService text, MessageReportService reports)
+    public TextChannelGrpcService(
+        TextChannelService text, MessageUpdateService updates, MessageReportService reports, TypingService typing,
+        MessagePinService pins)
     {
+        _typing = typing;
+        _pins = pins;
         _text = text;
+        _updates = updates;
         _reports = reports;
     }
 
@@ -241,6 +342,73 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
                 new DeleteMessageRequest(Id(request.MessageId, "message_id")), context.CancellationToken)).ToProto()
         };
 
+    public override async Task<Proto.SendMessageUpdateResponse> SendMessageUpdate(
+        Proto.SendMessageUpdateRequest request, ServerCallContext context) =>
+        new()
+        {
+            Update = (await _updates.SendAsync(context.Session(),
+                new SendMessageUpdateRequest(Id(request.MessageId, "message_id"), request.Update.ToByteArray()),
+                context.CancellationToken)).ToProto()
+        };
+
+    public override async Task<Proto.DeleteMessageUpdateResponse> DeleteMessageUpdate(
+        Proto.DeleteMessageUpdateRequest request, ServerCallContext context) =>
+        new()
+        {
+            Changed = await _updates.DeleteAsync(
+                context.Session(), Id(request.UpdateId, "update_id"), context.CancellationToken)
+        };
+
+    public override async Task<Proto.ListMessageUpdatesResponse> ListMessageUpdates(
+        Proto.ListMessageUpdatesRequest request, ServerCallContext context)
+    {
+        var page = await _updates.ListAsync(context.Session(),
+            new ListMessageUpdatesRequest(
+                Id(request.ChannelId, "channel_id"),
+                request.HasBefore ? request.Before : null,
+                request.HasLimit ? request.Limit : null),
+            context.CancellationToken);
+
+        var response = new Proto.ListMessageUpdatesResponse { Updates = { page.Updates.Select(update => update.ToProto()) } };
+
+        if (page.NextCursor is { } cursor)
+            response.NextCursor = cursor;
+
+        return response;
+    }
+
+    public override async Task<Proto.PinMessageResponse> PinMessage(
+        Proto.PinMessageRequest request, ServerCallContext context) =>
+        new()
+        {
+            Pin = (await _pins.PinAsync(context.Session(), Id(request.MessageId, "message_id"), context.CancellationToken))
+                .ToProto()
+        };
+
+    public override async Task<Proto.UnpinMessageResponse> UnpinMessage(
+        Proto.UnpinMessageRequest request, ServerCallContext context) =>
+        new()
+        {
+            Changed = await _pins.UnpinAsync(context.Session(), Id(request.MessageId, "message_id"), context.CancellationToken)
+        };
+
+    public override async Task<Proto.ListPinsResponse> ListPins(Proto.ListPinsRequest request, ServerCallContext context) =>
+        new()
+        {
+            Pins =
+            {
+                (await _pins.ListAsync(context.Session(), Id(request.ChannelId, "channel_id"), context.CancellationToken))
+                .Select(pinned => new Proto.PinnedMessage { Pin = pinned.Pin.ToProto(), Message = pinned.Message.ToProto() })
+            }
+        };
+
+    public override async Task<Proto.NotifyTypingResponse> NotifyTyping(
+        Proto.NotifyTypingRequest request, ServerCallContext context)
+    {
+        await _typing.NotifyAsync(context.Session(), Id(request.ChannelId, "channel_id"), context.CancellationToken);
+        return new Proto.NotifyTypingResponse();
+    }
+
     public override async Task<Proto.ReportMessageResponse> ReportMessage(
         Proto.ReportMessageRequest request, ServerCallContext context)
     {
@@ -258,7 +426,8 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
                 request.Type,
                 request.Attestation.ToByteArray(),
                 request.HasReason ? request.Reason : null,
-                attested),
+                attested,
+                OptionalId(request.HasUpdateId, request.UpdateId, "update_id")),
             context.CancellationToken);
 
         return new Proto.ReportMessageResponse { Report = report.ToProto() };

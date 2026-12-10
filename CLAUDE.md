@@ -78,6 +78,20 @@ They cover:
   option validation (TLS cannot be switched off), and `LiveKitStartupCheck` against a stub LiveKit that
   answers however the test says
 - the LiveKit room client speaking binary Twirp both ways, and reading Twirp's JSON errors
+- message updates (`MessageUpdateTests.cs`): sending, limits, deletion with the message, listing, reporting
+  an edit and history paging by size
+- typing (`TypingTests.cs`): who may say it, who hears it, the one-per-second limit and the gRPC event
+- pinned messages (`MessagePinTests.cs`): who may pin, the limit of 50, unpinning with the message or its
+  channel, and the `pins.updated` event
+- disappearing messages (`DisappearingMessageTests.cs`): the store on every database, the service rules (allowed
+  times, `manage_messages` or, in a direct channel, either member, plaintext refused while a timer is on), the
+  sweep and its listeners, and gRPC end to end
+- channel order, categories and topics (`ChannelLayoutTests.cs`): the order `ListChannels` gives, topic and
+  category rules, arranging, and the per-recipient `channel.layout` event
+- direct messages (`DirectMessageTests.cs`): one channel per pair, the reserved name, who may open one, that
+  nobody else (the owner included) can list, read, post to or join one, blocks, the switch, and reports
+- member profiles (`MemberProfileTests.cs`): the store on every database, the service rules (active members only, the 64 KiB
+  limit, empty removes, 12 per request, an erased account's profile removed, a returning member's kept) and gRPC end to end
 - schema migrations (`MigrationTests.cs`, SQLite only, a private temp file per test, because the shared
   Postgres/SQL Server test databases would record made-up versions): the runner, the ledger, rollback,
   the newer-than-this-build refusal, and that every table a migration creates is one a reset drops
@@ -386,6 +400,34 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   `TextMessageRecord.IsEncrypted` and merges both tables for history under the same cursor), never
   archived. Plaintext `SendMessage` answers `encryption_required` unless `channels.allowPlaintextMessages`;
   the console's `purge-plaintext` deletes old plaintext and the deleted-message archive.
+- **Message updates** (`Channels/Text/MessageUpdates.cs`, `EncryptedMessageGate.cs`, full reference
+  [`docs/messages.md`](docs/messages.md#edits-reactions-and-replies)): an edit or a reaction is an
+  encrypted MLS application message stored apart in `raindrop_message_updates` (migration 0004), so it takes
+  no history slot, push, unread dot or read-marker move. The server cannot tell the two apart. Needs
+  `SendMessages`, a bound session and `messages.updates.v1`; at most 30 per member and 100 from others per
+  message, 256 KiB each side; the `messages` rate-limit class. Deleting a message or channel removes its
+  updates (`MessageUpdateDeletionListener`). `ReportMessage` takes an `update_id` to report an edit.
+  History pages are also cut at a 384 KiB budget (`MessagePage`), because gRPC refuses over 1 MiB.
+- **Typing** (`Channels/Text/TypingService.cs`, [`docs/messages.md`](docs/messages.md#typing)):
+  `TextChannelService.NotifyTyping` publishes a `typing` event to the others who can see the channel; needs
+  `SendMessages` and `typing.v1` (`TypingCapability`, always advertised). Nothing stored; at most one per
+  member per second is passed on, the rest ignored. Mentions are client-side: the payload carries them, the
+  server never learns who is mentioned.
+- **Pinned messages** (`Channels/Text/MessagePins.cs`, [`docs/messages.md`](docs/messages.md#pinned-messages)):
+  `PinMessage`, `UnpinMessage` and `ListPins`, capability `messages.pins.v1` (`PinsCapability`, always
+  advertised). Pinning needs `ManageMessages`; at most 50 per channel (`too_many_pins`). The server sees
+  which message is pinned, never what it says. Stored in `raindrop_message_pins` (migration 0005); deleting a
+  message or channel removes pins (`MessagePinDeletionListener`), as does `purge-plaintext`. Every change
+  sends `pins.updated` with all of the channel's pins. Pin and unpin use the `messages` rate-limit class.
+- **Disappearing messages** (`Channels/Text/DisappearingMessages.cs`, [`docs/messages.md`](docs/messages.md#disappearing-messages)):
+  `SetDisappearingMessages` (`DisappearingMessageService.SetAsync`), capability `messages.disappearing.v1`
+  (`DisappearingMessagesCapability`, always advertised). A text or direct channel keeps `disappear_after_seconds`
+  (86400, 604800 or 2419200; 0 clears; `invalid_disappearing_time`); needs `ManageMessages`, or being a member of
+  a direct channel. It applies to messages sent afterwards: `SendEncryptedAsync` stamps each with `expires_at`, and
+  its updates copy it. Plaintext is refused while the timer is on (`encryption_required`), because deleted
+  plaintext is archived. `DisappearingMessageSweeper` (hosted, every 30 s, batches of 200) runs every
+  `IMessageDeletionListener` (updates, pins, files) and then removes the rows, tombstones too, with no event;
+  clients go by their own clock. Reports about a message are kept. Migration 0009; `changes` rate-limit class.
 - **Attachments** (`RaindropServer/Attachments/`, full reference [`docs/attachments.md`](docs/attachments.md)):
   files are encrypted by the sender under a per-file key (the Rust core's chunked `raindrop/attachment/v1`
   format), streamed up as ciphertext (`Upload`, a client stream of 256 KiB frames the service writes in
@@ -452,7 +494,7 @@ IPv4-mapped address as IPv4 (`Security/CallerAddress`, also used by the dashboar
 `RaindropServer/Members/` is the roster: who is on this server, and whether each of them is around
 right now. There is no membership table — **a member is an active user** — because a Raindrop server
 is one place rather than a directory of many, so `MemberService` reads the user store and asks an
-`IPresenceTracker` for the half that is not persisted. `MemberService.ListMembers` is its whole wire surface.
+`IPresenceTracker` for the half that is not persisted. `MemberService.ListMembers` is its roster surface; profiles are below.
 
 **Presence is derived, never stored.** `PresenceStatus` is `Online` or `Offline`, and
 `StreamPresenceTracker` — the default `IPresenceTracker` — answers it from the event stream registry: a
@@ -515,6 +557,26 @@ surface (`RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites
 - Stores: `IServerBanStore` and `IInviteStore` (`RelationalServerBanStore`, `RelationalInviteStore`), created by
   `IDatabaseDriver` factories whose defaults refuse; tables are created by migrations 1 and 2 (see **Database
   modules**). `AddRaindropDatabase` registers the stores, `AddRaindropMembers` the service and the policy.
+
+#### Profiles
+
+A member can keep a profile on the server: a picture and an "about" line. **The server cannot read it.** The
+client seals it under a profile key derived from the person's root secret and the server's identity key (see
+RaindropCrypto's `docs/root-identity.md`), and other members learn the key from the person's encrypted messages.
+The server stores a blob and sees that it exists, its size and when it changed. Capability `members.profiles.v1`
+(`ServerIdentity.ProfilesCapability`, always advertised by `ServerCli`). Full reference:
+[`docs/members.md`](docs/members.md#profiles).
+
+- `Members/MemberProfiles.cs`: `MemberProfileRecord`, `MemberProfileEvent`, `IMemberProfileStore` (`Put`, `Delete`,
+  `Find`, `ListUpdated`) and `MemberProfileService`. `SetAsync` needs an active member, refuses more than 64 KiB
+  (`profile_too_large`), treats an empty blob as removal, cuts the time to the millisecond and publishes
+  `member.profile` to everyone. `GetAsync` takes at most 12 ids (`too_many_profiles`) and returns only active
+  members' profiles. `MemberService.ListAsync` fills `Member.ProfileUpdatedAt`.
+- `ErasedMemberProfileCleanup` (on `member.left`) deletes the profile only when the account is erased. A member who
+  left keeping their data keeps it, and it is not returned while they are away.
+- Stored in `raindrop_member_profiles` (migration 0008) by `RelationalMemberProfileStore`, created by
+  `IDatabaseDriver.CreateMemberProfileStore` (the default refuses). `AddRaindropDatabase` registers the store and
+  `AddRaindropMembers` the service. `SetProfile` uses the `changes` rate-limit class.
 
 One naming trap worth knowing: a member's `presence` is not their `state`. `state` (`active`,
 `left_preserved`, `erased`, `removed`) is the membership lifecycle from `Users/`; `presence` is whether they are
@@ -613,7 +675,11 @@ Roles are **server-wide**, and roles are the **only** source of permissions: cre
 its creator nothing (the old channel-creator rule, and `RoleOptions.ChannelCreatorModeratesOwnChannels`
 with it, are gone; the `roles.channelCreatorModeratesOwnChannels` key still loads but only warns). The
 `ChannelRecord?` parameter is kept as the place per-channel role overrides would go, if they are ever
-wanted. Authors deleting their own messages is ownership, not a permission, and is checked elsewhere.
+wanted. The one exception is a **direct channel**, which the resolver answers for before any role,
+`Administrator` and the owner role included: anybody but its two members gets `None`, and they get
+`ViewChannel`, plus `SendMessages` and `AttachFiles` (if their roles grant them) only while
+`ChannelOptions.AllowDirectMessages` is on, their roles allow posting and neither has blocked the other.
+Nobody manages it. Authors deleting their own messages is ownership, not a permission, and is checked elsewhere.
 
 Drawing a channel list asks the resolver once per channel, so the union of a member's roles is cached
 in `RolePermissionCache` and every write through `RoleService` clears the whole thing. The
@@ -650,6 +716,34 @@ cycle (`ChannelAudience.For` is the static a module uses for its events' audienc
 Channel names are unique per server, on a lower-cased `name_normalized` column with a unique index,
 so `#general` means one place to everybody. Same rule, same reasoning, and nearly the same policy
 class as usernames.
+
+**Direct messages** (`Channels/DirectMessages.cs`, `DirectMessageService`, `IMemberBlockStore`; full reference
+[`docs/channels.md`](docs/channels.md#direct-messages)): capability `channels.direct.v1`
+(`ServerIdentity.DirectMessagesCapability`), advertised only while `channels.allowDirectMessages` is on.
+`OpenDirect` makes, the first time, the one channel for a pair: a `ChannelRecord` with `DirectA` and `DirectB`
+(`IsDirect`, `Participants`), a text channel inside, on the wire type `direct` with `participant_ids`. Its name is
+reserved, `@dm:` and 32 hex characters of a SHA-256 over both ids, which `ChannelNamePolicy` can never produce.
+Opening needs `SendMessages` and the switch on, and the target must be an active member (`member_not_found`).
+`direct_messages_disabled` and `invalid_direct` (oneself) are the new errors. Who sees it is only
+`RolePermissionResolver` (see **Resolving**), so every audience, the group roster, key-package claims and pushes
+leave out everybody else, the owner too. `BlockMember`, `UnblockMember` and `ListBlocked` keep
+`raindrop_member_blocks` (migration 0007); a block works both ways, is silent, and sends the pair
+`channel.updated` so their composers follow. `ArrangeChannels` refuses a direct channel (`invalid_direct`), and a
+report from one goes to holders of `ManageMessages` server-wide. A push for one has `"direct": true`. The
+three new calls use the `changes` rate-limit class. Turning the switch off keeps existing channels readable, but
+closed to posting.
+
+**Order, categories and topics** (`Channels/ChannelLayout.cs`, `ChannelLayoutService`; full reference
+[`docs/channels.md`](docs/channels.md#order-categories-and-topics)): capability `channels.layout.v1`
+(`ChannelLayoutCapability`, always advertised). `ListChannels` gives channels in no category first, then each
+category's in the categories' order, each by position then name, plus every category; a new channel goes at
+the end of those in no category. Topics are at most 1024 characters, control characters turned into spaces;
+categories at most 50, names 1 to 64 characters; `ArrangeChannels` takes at most 500 placements of each
+kind, positions 0 to 100000. `SetChannelTopic`, `ArrangeChannels` and the three category calls all need
+`RenameChannels` server-wide (no new permission) and use the `changes` rate-limit class. Topics and category
+names are readable by the server, like channel names. A topic change sends `channel.updated`; anything else
+sends `channel.layout`, per recipient. `RelationalChannelStore.UpdateAsync` writes the name and topic only;
+`IChannelLayoutStore` writes order and category.
 
 #### Messages
 
@@ -909,15 +1003,21 @@ authenticator code), and the delivery service's
 encrypted files; the bytes live in `IAttachmentStorage`), and for notifications `raindrop_read_markers`,
 `raindrop_notification_mutes` and `raindrop_push_targets` — everything after the first five added as new
 tables, so existing databases gain them without an `ALTER`. The first real migrations add `raindrop_server_bans` (0001),
-`raindrop_invites` and `raindrop_invite_uses` (0002).
+`raindrop_invites` and `raindrop_invite_uses` (0002), `raindrop_message_updates` (0004), `raindrop_message_pins` (0005),
+`raindrop_channel_categories` plus `sort_order`, `category_id` and `topic` columns on `raindrop_channels` (0006),
+`raindrop_member_blocks` plus `direct_a` and `direct_b` columns on `raindrop_channels` (0007),
+`raindrop_member_profiles` (0008), and `disappear_after_seconds` on `raindrop_channels` plus `expires_at` on
+`raindrop_encrypted_messages` and `raindrop_message_updates` (0009).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
 is a numbered `SchemaMigration` in `RaindropServer/Data/Migrations/` (listed in `SchemaMigrations.All`,
 numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migrations`. `All` holds
-`0001_server_bans`, `0002_invites` and `0003_clear_legacy_credentials` (sets every `password_hash` to
+`0001_server_bans`, `0002_invites`, `0003_clear_legacy_credentials` (sets every `password_hash` to
 NULL and empties `raindrop_key_backups`, whose column and table stay because the baseline would recreate
-them; **not reversible**, so going back to an older build needs a database backup) so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+them; **not reversible**, so going back to an older build needs a database backup), `0004_message_updates`,
+`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles` and
+`0009_disappearing_messages` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded
@@ -996,7 +1096,7 @@ the caller may not see is `channel_not_found`, never forbidden. Uploads need `se
 ## Configuration
 
 `ServerCli/raindrop.json` is copied next to the executable and read at startup; its sections are
-`urls`, `tls`, `database`, `users`, `channels` (message length and history page sizes), `roles`,
+`urls`, `tls`, `database`, `users`, `channels` (message length, history page sizes, plaintext and direct messages), `roles`,
 `voice`, `attachments`, `notifications`, `dashboard` and `rateLimits`; environment variables override it, which is how the container is configured: `RAINDROP_URLS`,
 `RAINDROP_DB_PROVIDER`, `RAINDROP_DB_CONNECTION_STRING`, `RAINDROP_DEV_WIPE_DATABASE`,
 `RAINDROP_TLS_ENABLED` (only `true` is accepted),

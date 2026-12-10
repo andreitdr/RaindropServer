@@ -108,4 +108,43 @@ public sealed record ServerIdentity(
     /// (<c>GetHistoryRequest.around_message_id</c> and <c>after</c>).
     /// </summary>
     public const string HistoryAroundCapability = "history.around.v1";
+
+    /// <summary>
+    /// Advertised when messages can be edited and reacted to (<c>TextChannelService.SendMessageUpdate</c>).
+    /// </summary>
+    public const string MessageUpdatesCapability = "messages.updates.v1";
+
+    /// <summary>
+    /// Advertised when members can say they are writing (<c>TextChannelService.NotifyTyping</c>).
+    /// </summary>
+    public const string TypingCapability = "typing.v1";
+
+    /// <summary>
+    /// Advertised when messages can be pinned to their channel (<c>TextChannelService.PinMessage</c>).
+    /// </summary>
+    public const string PinsCapability = "messages.pins.v1";
+
+    /// <summary>
+    /// Advertised when channels have topics and can be put in order and in categories
+    /// (<c>ChannelService.ArrangeChannels</c> and the calls beside it).
+    /// </summary>
+    public const string ChannelLayoutCapability = "channels.layout.v1";
+
+    /// <summary>
+    /// Advertised while members may open direct channels (<c>ChannelService.OpenDirect</c>); a server whose
+    /// owner turned direct messages off leaves it out.
+    /// </summary>
+    public const string DirectMessagesCapability = "channels.direct.v1";
+
+    /// <summary>
+    /// The server keeps members' sealed profiles: <c>SetProfile</c>, <c>GetProfiles</c>, the roster's
+    /// <c>profile_updated_at</c> and the <c>member_profile</c> event.
+    /// </summary>
+    public const string ProfilesCapability = "members.profiles.v1";
+
+    /// <summary>
+    /// Text channels can make their messages disappear: <c>SetDisappearingMessages</c>,
+    /// <c>Channel.disappear_after_seconds</c> and each message's <c>expires_at</c>.
+    /// </summary>
+    public const string DisappearingMessagesCapability = "messages.disappearing.v1";
 }

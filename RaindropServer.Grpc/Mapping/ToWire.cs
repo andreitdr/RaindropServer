@@ -8,6 +8,7 @@ using RaindropServer.Members;
 using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using RaindropServer.Users;
+using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using static RaindropServer.Grpc.Mapping.Wire;
 using Proto = RaindropServer.Grpc.Protocol;
@@ -72,7 +73,15 @@ internal static class ToWire
     {
         UserId = Text(member.UserId),
         Username = member.Username,
-        Presence = Presence(member.Presence)
+        Presence = Presence(member.Presence),
+        ProfileUpdatedAt = member.ProfileUpdatedAt is { } updated ? Timestamp.FromDateTime(updated) : null
+    };
+
+    public static Proto.MemberProfile ToProto(this MemberProfileRecord profile) => new()
+    {
+        UserId = Text(profile.UserId),
+        SealedProfile = ByteString.CopyFrom(profile.SealedProfile),
+        UpdatedAt = Timestamp.FromDateTime(profile.UpdatedAt)
     };
 
     // ── Roles ────────────────────────────────────────────────────────────────
@@ -89,14 +98,50 @@ internal static class ToWire
 
     // ── Channels ─────────────────────────────────────────────────────────────
 
-    public static Proto.Channel ToProto(this ChannelSummary channel) => new()
+    public static Proto.Channel ToProto(this ChannelSummary channel)
     {
-        ChannelId = Text(channel.ChannelId),
-        Type = channel.Type,
-        Name = channel.Name,
-        CreatedBy = Text(channel.CreatedBy),
-        CreatedAt = Time(channel.CreatedAtUtc),
-        YourPermissions = { channel.YourPermissions }
+        var wire = new Proto.Channel
+        {
+            ChannelId = Text(channel.ChannelId),
+            Type = channel.Type,
+            Name = channel.Name,
+            CreatedBy = Text(channel.CreatedBy),
+            CreatedAt = Time(channel.CreatedAtUtc),
+            YourPermissions = { channel.YourPermissions },
+            Position = channel.Position
+        };
+
+        if (channel.CategoryId is { } category)
+            wire.CategoryId = Text(category);
+        if (channel.Topic is { } topic)
+            wire.Topic = topic;
+        if (channel.ParticipantIds is { } participants)
+            wire.ParticipantIds.AddRange(participants.Select(Text));
+        if (channel.DisappearAfterSeconds is { } seconds)
+            wire.DisappearAfterSeconds = (uint)seconds;
+
+        return wire;
+    }
+
+    public static Proto.ChannelCategory ToProto(this ChannelCategoryRecord category) => new()
+    {
+        CategoryId = Text(category.CategoryId),
+        Name = category.Name,
+        Position = category.Position
+    };
+
+    public static Proto.ChannelPlacement ToProto(this ChannelPlacement placement)
+    {
+        var wire = new Proto.ChannelPlacement { ChannelId = Text(placement.ChannelId), Position = placement.Position };
+        if (placement.CategoryId is { } category)
+            wire.CategoryId = Text(category);
+        return wire;
+    }
+
+    public static Proto.ChannelLayout ToProto(this ChannelLayout layout) => new()
+    {
+        Categories = { layout.Categories.Select(category => category.ToProto()) },
+        Channels = { layout.Channels.Select(placement => placement.ToProto()) }
     };
 
     // ── Text ─────────────────────────────────────────────────────────────────
@@ -126,9 +171,34 @@ internal static class ToWire
             wire.SenderDeviceId = Text(device);
         if (message.Attachments is { } attachments)
             wire.Attachments.Add(attachments.Select(ToProto));
+        if (message.Updates is { } updates)
+            wire.Updates.Add(updates.Select(ToProto));
+        if (message.ExpiresAtUtc is { } expires)
+            wire.ExpiresAt = Time(expires);
 
         return wire;
     }
+
+    public static Proto.MessageUpdate ToProto(this MessageUpdateRecord update) => new()
+    {
+        UpdateId = Text(update.UpdateId),
+        MessageId = Text(update.MessageId),
+        ChannelId = Text(update.ChannelId),
+        AuthorId = Text(update.AuthorId),
+        SentAt = Time(update.SentAtUtc),
+        Ciphertext = Bytes(update.Ciphertext),
+        Epoch = update.Epoch,
+        SenderDeviceId = Text(update.SenderDeviceId),
+        ExpiresAt = update.ExpiresAtUtc is { } expires ? Time(expires) : null
+    };
+
+    public static Proto.MessagePin ToProto(this MessagePinRecord pin) => new()
+    {
+        MessageId = Text(pin.MessageId),
+        ChannelId = Text(pin.ChannelId),
+        PinnedBy = Text(pin.PinnedBy),
+        PinnedAt = Time(pin.PinnedAtUtc)
+    };
 
     public static Proto.MessageAttachment ToProto(this MessageAttachment attachment)
     {

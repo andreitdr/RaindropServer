@@ -16,11 +16,13 @@ public sealed class MemberService
 {
     private readonly IUserStore _users;
     private readonly IPresenceTracker _presence;
+    private readonly IMemberProfileStore? _profiles;
 
-    public MemberService(IUserStore users, IPresenceTracker presence)
+    public MemberService(IUserStore users, IPresenceTracker presence, IMemberProfileStore? profiles = null)
     {
         _users = users;
         _presence = presence;
+        _profiles = profiles;
     }
 
     /// <summary>
@@ -44,6 +46,9 @@ public sealed class MemberService
         var members = await _users.ListByStatusAsync(UserStatus.Active, cancellationToken);
         var presence = await _presence.GetAsync(
             members.Select(m => m.UserId).ToList(), cancellationToken);
+        var profiles = _profiles is null
+            ? new Dictionary<Guid, DateTime>()
+            : await _profiles.ListUpdatedAsync(cancellationToken);
 
         var roster = members
             .Select(user => (user, presence: Presence(presence, user.UserId)))
@@ -52,7 +57,8 @@ public sealed class MemberService
             .Select(entry => new Member(
                 entry.user.UserId,
                 entry.user.Username ?? string.Empty,
-                PresenceStatusNames.Of(entry.presence)))
+                PresenceStatusNames.Of(entry.presence),
+                profiles.TryGetValue(entry.user.UserId, out var updated) ? updated : null))
             .ToList();
 
         return new MemberListResponse(roster);

@@ -36,10 +36,10 @@ marked anonymous.
 |---|---|---|
 | `ServerService` (`server.proto`) | `GetServerInfo` *(anonymous)* | [Transport security](transport-security.md) |
 | `UserService` (`users.proto`) | `GetUserStatus`, `CheckUsername`, `BeginAuth`, `CompleteAuth`, `RequestRecovery` *(all anonymous)*, `Logout`, `GetMe`, `LookupUser`, `ChangeUsername`, `LeaveServer` | [Users](users.md#user-api) |
-| `MemberService` (`members.proto`) | `ListMembers`, `RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites`, `RevokeInvite` | [Members](members.md#member-api) |
+| `MemberService` (`members.proto`) | `ListMembers`, `RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites`, `RevokeInvite`, `SetProfile`, `GetProfiles` | [Members](members.md#member-api) |
 | `RoleService` (`roles.proto`) | `ListRoles`, `GetMyRoles`, `ListPermissions`, `GetRole`, `CreateRole`, `UpdateRole`, `DeleteRole`, `GetMemberRoles`, `AssignRole`, `UnassignRole` | [Roles & permissions](roles-and-permissions.md#role-api) |
-| `ChannelService` (`channels.proto`) | `ListChannels`, `GetChannel`, `CreateChannel`, `RenameChannel`, `DeleteChannel` | [Channels](channels.md#channel-api) |
-| `TextChannelService` (`text.proto`) | `SendMessage`, `SendEncryptedMessage`, `GetHistory`, `DeleteMessage`, `ReportMessage`, `ListReports` | [Messages](messages.md#message-api) |
+| `ChannelService` (`channels.proto`) | `ListChannels`, `GetChannel`, `CreateChannel`, `RenameChannel`, `DeleteChannel`, `SetChannelTopic`, `ArrangeChannels`, `CreateCategory`, `RenameCategory`, `DeleteCategory`, `OpenDirect`, `BlockMember`, `UnblockMember`, `ListBlocked`, `SetDisappearingMessages` | [Channels](channels.md#channel-api) |
+| `TextChannelService` (`text.proto`) | `SendMessage`, `SendEncryptedMessage`, `GetHistory`, `DeleteMessage`, `ReportMessage`, `PinMessage`, `UnpinMessage`, `ListPins`, `ListReports` | [Messages](messages.md#message-api) |
 | `VoiceService` (`voice.proto`) | `GetVoiceStatus`, `JoinVoice`, `LeaveVoice`, `SetVoiceSelfState`, `MuteVoiceMember` | [Voice](voice.md#voice-api) |
 | `DeviceService` (`devices.proto`) | `RegisterDevice`, `ListDevices`, `RevokeDevice`, `CreateSessionChallenge`, `BindSession`, the vault, authenticator, recovery and pairing calls (`GetSealedRoot`, `StartPairing` and `TakePairingApproval` are anonymous) | [E2EE](e2ee.md#api) |
 | `DeliveryService` (`delivery.proto`) | `CreateGroup`, `GetGroupState`, `SubmitCommit`, `PutGroupInfo`, `SyncGroup`, `GetGroupRoster`, `UploadKeyPackages`, `ClaimKeyPackages`, `GetKeyPackageCount`, `ListWelcomes`, `AckWelcomes`, `GetGroupGeneration`, `ResetGroup`, `ListGroupResets`, `BanFromGroup`, `UnbanFromGroup`, `ListGroupBans` | [E2EE](e2ee.md#api) |
@@ -118,10 +118,11 @@ Two limits apply, both answering `rate_limited` (`RESOURCE_EXHAUSTED`) with a `R
   in memory, refilled lazily from `TimeProvider`; full idle buckets are swept every 5 minutes. All of an
   account's devices and sessions share one allowance, and signing in again does not refill it.
   [`RateLimitPolicies`](../RaindropServer.Grpc/RateLimitPolicies.cs) maps each full method name to a class:
-  - `messages`: `SendMessage`, `SendEncryptedMessage`, `DeleteMessage`, `ReportMessage`.
+  - `messages`: `SendMessage`, `SendEncryptedMessage`, `DeleteMessage`, `ReportMessage`, `PinMessage`, `UnpinMessage`.
   - `uploads`: `CreateUpload` and `Upload`. A stream counts once, so resuming costs one call.
-  - `changes`: creating, renaming and deleting channels; creating, updating, deleting, assigning and
-    unassigning roles; `ChangeUsername`; and the member-removal and invite calls.
+  - `changes`: creating, renaming and deleting channels; setting a topic, arranging channels and creating,
+    renaming and deleting categories; `OpenDirect`, `BlockMember`, `UnblockMember` and `SetDisappearingMessages`; creating, updating, deleting, assigning and
+    unassigning roles; `ChangeUsername`; the member-removal and invite calls, and `SetProfile`.
   - `default`: every other signed-in call (`EventService.Connect` counts once per stream).
 
   The message is "You are doing that too often. Wait N second(s) and try again."
@@ -225,7 +226,7 @@ by `InitializeRaindropDatabaseAsync`. See [Roles & permissions](roles-and-permis
 
 Registers:
 - `IPresenceTracker` (`StreamPresenceTracker`: online while an event stream is open)
-- `MemberService`, `ModerationService`, `ModerationAdmission` (the default `IAdmissionPolicy`)
+- `MemberService`, `MemberProfileService`, `ModerationService`, `ModerationAdmission` (the default `IAdmissionPolicy`)
 - `PresenceBroadcaster`, as both an `ISessionListener` and an `IEventStreamListener`
 
 See [Members](members.md).

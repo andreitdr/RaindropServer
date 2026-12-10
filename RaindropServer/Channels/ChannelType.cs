@@ -24,6 +24,12 @@ public static class ChannelTypeNames
     public const string Text = "text";
     public const string Voice = "voice";
 
+    /// <summary>
+    /// How a direct channel is named on the wire. Not a <see cref="ChannelType"/>: inside, it is a text channel
+    /// (<see cref="ChannelRecord.IsDirect"/>), so everything text channels do works in it.
+    /// </summary>
+    public const string Direct = "direct";
+
     public static string Of(ChannelType type) => type switch
     {
         ChannelType.Text => Text,

@@ -1,11 +1,13 @@
 using System.Collections.Concurrent;
 using Google.Protobuf;
+using Google.Protobuf.WellKnownTypes;
 using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
 using RaindropServer.E2ee;
 using RaindropServer.Events;
 using RaindropServer.Grpc.Mapping;
+using RaindropServer.Members;
 using RaindropServer.Notifications;
 using RaindropServer.Roles;
 using static RaindropServer.Grpc.Mapping.Wire;
@@ -48,10 +50,31 @@ public sealed class ProtobufEventEncoder : IEventEncoder
 
         (ServerEventTypes.MessageCreated, ChannelMessage message) => new() { MessageCreated = message.ToProto() },
         (ServerEventTypes.MessageDeleted, ChannelMessage message) => new() { MessageDeleted = message.ToProto() },
+        (MessageUpdateService.MessageUpdated, MessageUpdateRecord update) => new() { MessageUpdated = update.ToProto() },
+        (MessageUpdateService.MessageUpdateRemoved, MessageUpdateRemovedEvent removed) => new()
+        {
+            MessageUpdateRemoved = new Proto.MessageUpdateRemovedEvent
+            {
+                ChannelId = Text(removed.ChannelId), MessageId = Text(removed.MessageId), UpdateId = Text(removed.UpdateId)
+            }
+        },
+        (TypingService.Typing, TypingEvent typing) => new()
+        {
+            Typing = new Proto.TypingEvent { ChannelId = Text(typing.ChannelId), UserId = Text(typing.UserId) }
+        },
+        (MessagePinService.PinsUpdated, PinsEvent pins) => new()
+        {
+            PinsUpdated = new Proto.PinsEvent
+            {
+                ChannelId = Text(pins.ChannelId), Pins = { pins.Pins.Select(pin => pin.ToProto()) }
+            }
+        },
         (MessageReportService.MessageReported, MessageReportSummary report) => new() { MessageReported = report.ToProto() },
 
         (ServerEventTypes.ChannelCreated, ChannelSummary channel) => new() { ChannelCreated = channel.ToProto() },
         (ServerEventTypes.ChannelRenamed, ChannelSummary channel) => new() { ChannelRenamed = channel.ToProto() },
+        (ChannelLayoutService.ChannelUpdated, ChannelSummary channel) => new() { ChannelUpdated = channel.ToProto() },
+        (ChannelLayoutService.LayoutUpdated, ChannelLayout layout) => new() { ChannelLayout = layout.ToProto() },
         (ServerEventTypes.ChannelDeleted, ChannelDeletedEvent deleted) =>
             new() { ChannelDeleted = new Proto.ChannelDeletedEvent { ChannelId = Text(deleted.ChannelId) } },
 
@@ -67,6 +90,14 @@ public sealed class ProtobufEventEncoder : IEventEncoder
             MemberRoles = new Proto.MemberRolesEvent
             {
                 UserId = Text(roles.UserId), RoleId = Text(roles.RoleId), Assigned = roles.Assigned
+            }
+        },
+        (MemberProfileService.ProfileUpdated, MemberProfileEvent profile) => new()
+        {
+            MemberProfile = new Proto.MemberProfileEvent
+            {
+                UserId = Text(profile.UserId),
+                UpdatedAt = profile.UpdatedAt is { } at ? Timestamp.FromDateTime(at) : null
             }
         },
 

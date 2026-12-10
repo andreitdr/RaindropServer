@@ -49,6 +49,10 @@ public interface IMessageReportStore
 /// them, as the sender signed them. Present means the attestation is a v2 one
 /// (<c>raindrop/message-attestation/v2</c>), which covers these too.
 /// </param>
+/// <param name="UpdateId">
+/// When the text is an edit's: the update that made it. Everything signed is then the edit's, by the
+/// device that sent it.
+/// </param>
 public record ReportMessageRequest(
     Guid MessageId,
     string Body,
@@ -57,7 +61,8 @@ public record ReportMessageRequest(
     string Type,
     byte[] Attestation,
     string? Reason,
-    IReadOnlyList<AttestedAttachment>? Attachments = null);
+    IReadOnlyList<AttestedAttachment>? Attachments = null,
+    Guid? UpdateId = null);
 
 /// <summary>A file named in a message's attestation.</summary>
 /// <param name="AttachmentId">The file's id on this server.</param>
@@ -116,6 +121,7 @@ public sealed class MessageReportService
     private readonly IEventPublisher _events;
     private readonly ChannelOptions _options;
     private readonly IMessageAttachments _attachments;
+    private readonly IMessageUpdateStore? _updates;
     private readonly TimeProvider _time;
 
     public MessageReportService(
@@ -127,7 +133,8 @@ public sealed class MessageReportService
         IEventPublisher events,
         ChannelOptions options,
         IMessageAttachments? attachments = null,
-        TimeProvider? time = null)
+        TimeProvider? time = null,
+        IMessageUpdateStore? updates = null)
     {
         _channels = channels;
         _messages = messages;
@@ -138,6 +145,7 @@ public sealed class MessageReportService
         _options = options;
         _attachments = attachments ?? new NoMessageAttachments();
         _time = time ?? TimeProvider.System;
+        _updates = updates;
     }
 
     /// <summary>Reports an encrypted message, proving its text with the author's attestation.</summary>
@@ -160,6 +168,16 @@ public sealed class MessageReportService
             throw ApiException.BadRequest("invalid_message", "The reported text is empty or too long.");
         if (request.Reason is { Length: > MaximumReasonLength })
             throw ApiException.BadRequest("invalid_reason", $"A reason is at most {MaximumReasonLength} characters.");
+
+        // Edited: the words are the edit's, and so is the device that signed them.
+        if (request.UpdateId is { } updateId)
+        {
+            var update = _updates is null ? null : await _updates.FindAsync(updateId, cancellationToken);
+            if (update is null || update.MessageId != message.MessageId || update.AuthorId != message.AuthorId)
+                throw ApiException.NotFound("update_not_found", "That is not an edit of this message by its author.");
+
+            deviceId = update.SenderDeviceId;
+        }
 
         // The device the message came from, even if it has since been revoked: it held that key
         // when it wrote the message.
@@ -276,9 +294,14 @@ public sealed class MessageReportService
         output.AddRange(bytes);
     }
 
+    /// <summary>
+    /// Those who moderate <paramref name="channel"/>; for a direct channel, which nobody moderates, those who
+    /// moderate messages server-wide. The reporter chose to show them the text.
+    /// </summary>
     private EventAudience ModeratorsOf(ChannelRecord channel) =>
         async (userId, cancellationToken) =>
-            (await _permissions.GetAsync(userId, channel, cancellationToken)).Allows(Permission.ManageMessages);
+            (await _permissions.GetAsync(userId, channel.IsDirect ? null : channel, cancellationToken))
+            .Allows(Permission.ManageMessages);
 
     private static MessageReportSummary ToSummary(MessageReportRecord r) => new(
         r.ReportId, r.MessageId, r.ChannelId, r.AuthorId, r.SenderDeviceId, r.ReporterId, r.Body, r.Reason,

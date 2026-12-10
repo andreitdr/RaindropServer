@@ -42,7 +42,9 @@
     "maximumMessageLength": 4000,
     "defaultHistoryPageSize": 50,
     "maximumHistoryPageSize": 200,
-    "allowPlaintextMessages": false
+    "allowPlaintextMessages": false,
+    // Members may write to each other in direct channels that only the two of them can see.
+    "allowDirectMessages": true
   },
 
   // What a fresh server starts with. The everyone role is seeded from

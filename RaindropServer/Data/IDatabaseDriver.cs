@@ -100,6 +100,29 @@ public interface IDatabaseDriver
     IMessageReportStore CreateMessageReportStore(DatabaseOptions options) =>
         throw new NotSupportedException($"The '{Name}' database driver does not support message reports.");
 
+    /// <summary>Creates the persistence for updates to messages. Same default as <see cref="CreateDeviceStore"/>.</summary>
+    IMessageUpdateStore CreateMessageUpdateStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support updates to messages.");
+
+    /// <summary>Creates the persistence for pinned messages. Same default as <see cref="CreateDeviceStore"/>.</summary>
+    IMessagePinStore CreateMessagePinStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support pinned messages.");
+
+    /// <summary>
+    /// Creates the persistence for channel categories and for where channels sit. Same default as
+    /// <see cref="CreateDeviceStore"/>.
+    /// </summary>
+    IChannelLayoutStore CreateChannelLayoutStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support arranging channels.");
+
+    /// <summary>Creates the persistence for who has blocked whom. Same default as <see cref="CreateDeviceStore"/>.</summary>
+    IMemberBlockStore CreateMemberBlockStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support blocking members.");
+
+    /// <summary>Creates the persistence for members' sealed profiles. Same default as <see cref="CreateDeviceStore"/>.</summary>
+    IMemberProfileStore CreateMemberProfileStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support member profiles.");
+
     /// <summary>
     /// Creates the persistence for attachment records — the encrypted files added to messages. Only the
     /// records: the bytes are kept by an <see cref="IAttachmentStorage"/>. Same default as
