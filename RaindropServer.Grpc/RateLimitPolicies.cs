@@ -43,6 +43,7 @@ public static class RateLimitPolicies
         ["/raindrop.v1.RoleService/DeleteRole"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.RoleService/AssignRole"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.RoleService/UnassignRole"] = RateLimitOptions.ChangesPolicy,
+        ["/raindrop.v1.TextChannelService/ResolveReport"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.MemberService/RemoveMember"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.MemberService/UnbanMember"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.MemberService/CreateInvite"] = RateLimitOptions.ChangesPolicy,

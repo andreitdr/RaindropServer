@@ -70,6 +70,7 @@ public sealed class ProtobufEventEncoder : IEventEncoder
             }
         },
         (MessageReportService.MessageReported, MessageReportSummary report) => new() { MessageReported = report.ToProto() },
+        (MessageReportService.MessageReportUpdated, MessageReportSummary report) => new() { MessageReportUpdated = report.ToProto() },
 
         (ServerEventTypes.ChannelCreated, ChannelSummary channel) => new() { ChannelCreated = channel.ToProto() },
         (ServerEventTypes.ChannelRenamed, ChannelSummary channel) => new() { ChannelRenamed = channel.ToProto() },

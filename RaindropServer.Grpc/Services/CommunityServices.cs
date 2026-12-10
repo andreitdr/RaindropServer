@@ -435,10 +435,38 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
 
     public override async Task<Proto.ListReportsResponse> ListReports(Proto.ListReportsRequest request, ServerCallContext context)
     {
-        var reports = await _reports.ListAsync(context.Session(),
-            new ListReportsRequest(Id(request.ChannelId, "channel_id")), context.CancellationToken);
+        // An unknown status matches nothing, so it is left out rather than widening the filter to every status.
+        var statuses = request.Statuses.Select(Wire.ReportStatus).ToList();
+        var known = statuses.OfType<ReportStatus>().ToList();
+        if (statuses.Count > 0 && known.Count == 0)
+            return new Proto.ListReportsResponse();
 
-        return new Proto.ListReportsResponse { Reports = { reports.Reports.Select(report => report.ToProto()) } };
+        var reports = await _reports.ListAsync(context.Session(),
+            new ListReportsRequest(
+                Id(request.ChannelId, "channel_id"),
+                known,
+                request.HasBefore ? request.Before : null,
+                request.HasLimit ? request.Limit : null),
+            context.CancellationToken);
+
+        var response = new Proto.ListReportsResponse { Reports = { reports.Reports.Select(report => report.ToProto()) } };
+        if (reports.NextCursor is { } next)
+            response.NextCursor = next;
+
+        return response;
+    }
+
+    public override async Task<Proto.ResolveReportResponse> ResolveReport(
+        Proto.ResolveReportRequest request, ServerCallContext context)
+    {
+        var report = await _reports.ResolveAsync(context.Session(),
+            new ResolveReportRequest(
+                Id(request.ReportId, "report_id"),
+                Wire.ReportStatus(request.Status),
+                request.HasNote ? request.Note : null),
+            context.CancellationToken);
+
+        return new Proto.ResolveReportResponse { Report = report.ToProto() };
     }
 }
 

@@ -1,6 +1,7 @@
 using Google.Protobuf;
 using Google.Protobuf.WellKnownTypes;
 using RaindropServer.Attachments;
+using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
 using RaindropServer.Members;
 using RaindropServer.Roles;
@@ -121,6 +122,23 @@ internal static class Wire
         Proto.ScreenShareKind.Screen => ScreenShareKinds.Screen,
         Proto.ScreenShareKind.Window => ScreenShareKinds.Window,
         _ => throw ApiException.BadRequest("invalid_payload", $"Unknown screen share kind {(int)kind}.")
+    };
+
+    public static Proto.ReportStatus ReportStatus(ReportStatus status) => status switch
+    {
+        Channels.Text.ReportStatus.Open => Proto.ReportStatus.Open,
+        Channels.Text.ReportStatus.Resolved => Proto.ReportStatus.Resolved,
+        Channels.Text.ReportStatus.Dismissed => Proto.ReportStatus.Dismissed,
+        _ => Proto.ReportStatus.Unspecified
+    };
+
+    /// <summary>A status off the wire; null for UNSPECIFIED or a number this build does not know.</summary>
+    public static ReportStatus? ReportStatus(Proto.ReportStatus status) => status switch
+    {
+        Proto.ReportStatus.Open => Channels.Text.ReportStatus.Open,
+        Proto.ReportStatus.Resolved => Channels.Text.ReportStatus.Resolved,
+        Proto.ReportStatus.Dismissed => Channels.Text.ReportStatus.Dismissed,
+        _ => null
     };
 
     public static Proto.UploadState UploadState(string state) => state switch

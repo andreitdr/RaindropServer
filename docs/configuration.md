@@ -340,7 +340,7 @@ shares the allowance, and signing in again does not refill it); anonymous calls 
   negative number is an error, a very low one a warning). Either may be left out to keep its default.
   - `messages`: sending, deleting and reporting messages.
   - `uploads`: `CreateUpload` and `Upload`; a stream counts once, so a resume costs one call.
-  - `changes`: channel and role changes (including `SetDisappearingMessages`), `ChangeUsername`, the
+  - `changes`: channel and role changes (including `SetDisappearingMessages`), `ResolveReport`, `ChangeUsername`, the
     member-removal and invite calls, and `SetProfile`.
   - `default`: everything else signed in; `EventService.Connect` counts once per stream.
 
@@ -491,7 +491,9 @@ an interactive console on the main thread:
 | `invites` | Lists the invites still usable (never the codes) |
 | `invite-revoke <id>` | Withdraws an invite |
 | `attachments` | Shows the [attachment](attachments.md) folder, how many files are stored and how much room they take, and uploads waiting to be sent |
-| `reports` | Shows the most recently [reported messages](messages.md#reporting-an-encrypted-message) (the latest 20) |
+| `reports [all]` | Shows the [reported messages](messages.md#reporting-an-encrypted-message), newest first (the latest 20): the open ones, or with `all` every status. Each shows its status, where it was (`#channel`, a direct message or a deleted channel), who closed it and the note, and the report id |
+| `report-resolve <id> [note]` | Marks a report resolved, with an optional note. No `yes` prompt; moderators' screens update |
+| `report-dismiss <id> [note]` | Marks a report dismissed, the same way |
 | `purge-plaintext` | Deletes every message stored before end-to-end encryption, and the deleted-message archive, after a typed `yes` |
 | `help` | Lists these commands |
 | `quit` | Shuts the server down gracefully |

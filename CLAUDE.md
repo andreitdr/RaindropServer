@@ -80,6 +80,8 @@ They cover:
 - the LiveKit room client speaking binary Twirp both ways, and reading Twirp's JSON errors
 - message updates (`MessageUpdateTests.cs`): sending, limits, deletion with the message, listing, reporting
   an edit and history paging by size
+- reports (`MessageReportTests.cs`): the store on every database, the service rules with the real
+  `RolePermissionResolver` (direct and deleted-channel reports included), migration from before 10 and gRPC end to end
 - typing (`TypingTests.cs`): who may say it, who hears it, the one-per-second limit and the gRPC event
 - pinned messages (`MessagePinTests.cs`): who may pin, the limit of 50, unpinning with the message or its
   channel, and the `pins.updated` event
@@ -155,7 +157,8 @@ one-time claim code that lets a member who lost everything take their account ba
 and `bans` remove a member from the server, lift that and list who is out, `invite [uses] [days]` prints a new
 invite code (once, it is never shown again), `invites` lists the ones still usable and `invite-revoke <id>`
 withdraws one,
-`reports` shows the latest reported messages, `attachments` shows how many encrypted files are stored and
+`reports [all]` shows the latest reported messages (open ones, or every status with `all`), `report-resolve <id> [note]` and
+`report-dismiss <id> [note]` close one, `attachments` shows how many encrypted files are stored and
 how much room they take,
 and `quit` shuts the server down gracefully. With no console attached (a container started
 without a TTY) the server keeps serving until it receives SIGINT/SIGTERM.
@@ -439,7 +442,15 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   channel, client message id, time, type and body, inside the encrypted payload); a reporter reveals
   the text and the attestation, the server verifies it against the sending device's key and stores
   it in `raindrop_message_reports` — the only encrypted-message text the server ever holds — and
-  sends `message.reported` to channel moderators (`manage_messages`). Console: `reports`. A message with
+  sends `message.reported` to channel moderators (`manage_messages`; server-wide for a direct or deleted
+  channel's). Review (capability `moderation.reports.v1`, `ServerIdentity.ReportsCapability`): a report has a
+  `ReportStatus` (stored as `open`/`resolved`/`dismissed`), `ListAsync` pages by `MessageCursor` over
+  `(reported_at, report_id)` — server-wide with no channel, else per channel — and `ResolveAsync` closes or
+  reopens it, sending `message.report_updated` (nothing if the status is unchanged); report times are cut to
+  the microsecond with `MessageClock.Now`. `IMessageReportStore.ListAsync`, `FindAsync` and `SetStatusAsync` have
+  refusing defaults. Console: `reports [all]`, `report-resolve`, `report-dismiss`
+  (`ResolveFromConsoleAsync`: no permission check, `resolved_by` null). Migration 0010; `ResolveReport` is in
+  the `changes` rate-limit class. A message with
   files is attested under `raindrop/message-attestation/v2`, which also signs each file's id and ciphertext
   hash; the server checks those against the files stored with the message.
 - Ed25519 verification is BouncyCastle, confined to `Security/Ed25519Signatures.cs` (.NET has none).
@@ -1006,8 +1017,9 @@ tables, so existing databases gain them without an `ALTER`. The first real migra
 `raindrop_invites` and `raindrop_invite_uses` (0002), `raindrop_message_updates` (0004), `raindrop_message_pins` (0005),
 `raindrop_channel_categories` plus `sort_order`, `category_id` and `topic` columns on `raindrop_channels` (0006),
 `raindrop_member_blocks` plus `direct_a` and `direct_b` columns on `raindrop_channels` (0007),
-`raindrop_member_profiles` (0008), and `disappear_after_seconds` on `raindrop_channels` plus `expires_at` on
-`raindrop_encrypted_messages` and `raindrop_message_updates` (0009).
+`raindrop_member_profiles` (0008), `disappear_after_seconds` on `raindrop_channels` plus `expires_at` on
+`raindrop_encrypted_messages` and `raindrop_message_updates` (0009), and status columns on
+`raindrop_message_reports` (0010).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
@@ -1016,8 +1028,8 @@ numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migra
 `0001_server_bans`, `0002_invites`, `0003_clear_legacy_credentials` (sets every `password_hash` to
 NULL and empties `raindrop_key_backups`, whose column and table stay because the baseline would recreate
 them; **not reversible**, so going back to an older build needs a database backup), `0004_message_updates`,
-`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles` and
-`0009_disappearing_messages` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`,
+`0009_disappearing_messages` and `0010_report_status` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded

@@ -69,8 +69,22 @@ proves who wrote it. `MessageReportService` does this.
   cannot invent one or change its words (`invalid_attestation`).
 - **Where reports go.** Accepted reports are stored in `raindrop_message_reports`, the only place the
   server holds encrypted-message text, and only what a member chose to reveal. They are sent as
-  `message.reported` to members with `manage_messages` in the channel, who can list them with
-  `ListReports`. The owner console's `reports` command shows the latest 20.
+  `message.reported` to members with `manage_messages` in the channel (server-wide for a direct or a
+  deleted channel's report), who can list them with `ListReports`, close them with `ResolveReport` and
+  follow the result in `message.report_updated`. The owner console's `reports` command shows the latest 20.
+- **Reviewing reports** (capability `moderation.reports.v1`, always advertised). A report has a
+  `status`: open, resolved or dismissed (stored as the names `open`, `resolved`, `dismissed`; a
+  report from before the capability is open). `ResolveReport` sets it: resolved or dismissed record who
+  closed it (`resolved_by`, absent when the owner did it at the console), when (`resolved_at`) and an optional
+  note of at most 500 characters (`invalid_reason` beyond that); open reopens it and clears all three.
+  Setting the status a report already has changes nothing and sends no event. It needs `manage_messages`
+  where the message was, or server-wide for a direct channel's or a deleted channel's report.
+  `ListReports` with no `channel_id` lists every channel's reports, direct channels' included, and needs
+  `manage_messages` server-wide; with one it needs it in that channel, and a direct channel cannot be named
+  (`channel_not_found`). It takes `statuses` (empty: all), and pages newest reported first with `before`,
+  `limit` and `next_cursor` (a `MessageCursor` over reported time and report id): 50 by default, at most
+  200 (the channel history page sizes), and cut short to fit 384 KiB like a message page.
+  Report times are cut to the microsecond so the cursor is exact.
 - **What it proves** is authorship: that device wrote those words in that channel. It does not bind
   them to the exact stored ciphertext, which only group members can decrypt. A reporter could present
   a different message the same device genuinely sent in the same channel.
@@ -308,7 +322,8 @@ All authenticated. `raindrop.v1.TextChannelService`:
 | `UnpinMessage` | Unpin it; `changed` says whether it was pinned — needs `ManageMessages` |
 | `ListPins` | A channel's pins, most recently pinned first, each with its message |
 | `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one — and `update_id` when the text is an edit's |
-| `ListReports` | A channel's reports, newest first — needs `ManageMessages` there |
+| `ListReports` | Reports, newest reported first and paged: `channel_id` (empty: every channel's, direct channels' included — needs `ManageMessages` server-wide, else there), `statuses`, `before`, `limit` — see [Reporting](#reporting-an-encrypted-message) |
+| `ResolveReport` | Close a report as resolved or dismissed with an optional note, or reopen it: `report_id`, `status`, `note`; returns the `report` — capability `moderation.reports.v1`, class `changes` |
 
 ### Domain contracts
 
@@ -334,7 +349,7 @@ Defined in
 On top of the [channel error codes](channels.md#error-codes): `invalid_message`,
 `message_too_long`, `message_not_found`, `invalid_cursor`, and for encryption `encryption_required`,
 `device_required`, `invalid_mls_message`, `wrong_group`, `group_not_found`, `stale_epoch`, and for
-reports `not_encrypted`, `invalid_attestation`, `invalid_reason`, and for updates `too_many_updates` and
+reports `not_encrypted`, `invalid_attestation`, `invalid_reason`, `report_not_found`, `invalid_report_status`, and for updates `too_many_updates` and
 `update_not_found`, and for pins `too_many_pins`, and for disappearing messages `invalid_disappearing_time`. A message carrying files can also
 be refused with the [attachment error codes](attachments.md#api) (`attachments_disabled`,
 `too_many_attachments`, `attachment_not_found`, `attachment_already_sent`, `upload_incomplete`,

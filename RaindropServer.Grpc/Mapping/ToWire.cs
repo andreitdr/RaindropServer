@@ -228,11 +228,19 @@ internal static class ToWire
             ReporterId = Text(report.ReporterId),
             Body = report.Body,
             MessageSentAt = Time(report.MessageSentAtUtc),
-            ReportedAt = Time(report.ReportedAtUtc)
+            ReportedAt = Time(report.ReportedAtUtc),
+            Status = ReportStatus(report.Status),
+            Direct = report.Direct
         };
 
         if (report.Reason is { } reason)
             wire.Reason = reason;
+        if (report.ResolvedBy is { } resolvedBy)
+            wire.ResolvedBy = Text(resolvedBy);
+        if (report.ResolvedAtUtc is { } resolvedAt)
+            wire.ResolvedAt = Time(resolvedAt);
+        if (report.ResolutionNote is { } note)
+            wire.ResolutionNote = note;
 
         return wire;
     }

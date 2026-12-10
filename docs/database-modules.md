@@ -231,7 +231,7 @@ SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (def
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
 enforces it). `All` holds `0001_server_bans`, `0002_invites`, `0003_clear_legacy_credentials`, `0004_message_updates`,
-`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles` and `0009_disappearing_messages` so far. A migration that creates a table must also have that table in
+`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`, `0009_disappearing_messages` and `0010_report_status` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -262,6 +262,9 @@ fails otherwise.
 - `0009_disappearing_messages` adds `disappear_after_seconds` (nullable) to `raindrop_channels`, and a nullable
   `expires_at` to `raindrop_encrypted_messages` and to `raindrop_message_updates`, with an index on
   `raindrop_encrypted_messages(expires_at)` that the sweep reads.
+- `0010_report_status` adds `status` (`NOT NULL DEFAULT 'open'`, so existing reports become open), `resolved_by`,
+  `resolved_at` and `resolution_note` to `raindrop_message_reports`, with indexes on `(status, reported_at)` and
+  `(reported_at)`.
 
 `IDatabaseDriver` also gained `CreateMemberProfileStore` (`IMemberProfileStore`, `RelationalMemberProfileStore`), with the
 same refusing default, and `CreateMessagePinStore` and `CreateChannelLayoutStore` (`IMessagePinStore`,

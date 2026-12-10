@@ -39,7 +39,7 @@ marked anonymous.
 | `MemberService` (`members.proto`) | `ListMembers`, `RemoveMember`, `UnbanMember`, `ListBans`, `CreateInvite`, `ListInvites`, `RevokeInvite`, `SetProfile`, `GetProfiles` | [Members](members.md#member-api) |
 | `RoleService` (`roles.proto`) | `ListRoles`, `GetMyRoles`, `ListPermissions`, `GetRole`, `CreateRole`, `UpdateRole`, `DeleteRole`, `GetMemberRoles`, `AssignRole`, `UnassignRole` | [Roles & permissions](roles-and-permissions.md#role-api) |
 | `ChannelService` (`channels.proto`) | `ListChannels`, `GetChannel`, `CreateChannel`, `RenameChannel`, `DeleteChannel`, `SetChannelTopic`, `ArrangeChannels`, `CreateCategory`, `RenameCategory`, `DeleteCategory`, `OpenDirect`, `BlockMember`, `UnblockMember`, `ListBlocked`, `SetDisappearingMessages` | [Channels](channels.md#channel-api) |
-| `TextChannelService` (`text.proto`) | `SendMessage`, `SendEncryptedMessage`, `GetHistory`, `DeleteMessage`, `ReportMessage`, `PinMessage`, `UnpinMessage`, `ListPins`, `ListReports` | [Messages](messages.md#message-api) |
+| `TextChannelService` (`text.proto`) | `SendMessage`, `SendEncryptedMessage`, `GetHistory`, `DeleteMessage`, `ReportMessage`, `PinMessage`, `UnpinMessage`, `ListPins`, `ListReports`, `ResolveReport` | [Messages](messages.md#message-api) |
 | `VoiceService` (`voice.proto`) | `GetVoiceStatus`, `JoinVoice`, `LeaveVoice`, `SetVoiceSelfState`, `MuteVoiceMember` | [Voice](voice.md#voice-api) |
 | `DeviceService` (`devices.proto`) | `RegisterDevice`, `ListDevices`, `RevokeDevice`, `CreateSessionChallenge`, `BindSession`, the vault, authenticator, recovery and pairing calls (`GetSealedRoot`, `StartPairing` and `TakePairingApproval` are anonymous) | [E2EE](e2ee.md#api) |
 | `DeliveryService` (`delivery.proto`) | `CreateGroup`, `GetGroupState`, `SubmitCommit`, `PutGroupInfo`, `SyncGroup`, `GetGroupRoster`, `UploadKeyPackages`, `ClaimKeyPackages`, `GetKeyPackageCount`, `ListWelcomes`, `AckWelcomes`, `GetGroupGeneration`, `ResetGroup`, `ListGroupResets`, `BanFromGroup`, `UnbanFromGroup`, `ListGroupBans` | [E2EE](e2ee.md#api) |
@@ -121,7 +121,7 @@ Two limits apply, both answering `rate_limited` (`RESOURCE_EXHAUSTED`) with a `R
   - `messages`: `SendMessage`, `SendEncryptedMessage`, `DeleteMessage`, `ReportMessage`, `PinMessage`, `UnpinMessage`.
   - `uploads`: `CreateUpload` and `Upload`. A stream counts once, so resuming costs one call.
   - `changes`: creating, renaming and deleting channels; setting a topic, arranging channels and creating,
-    renaming and deleting categories; `OpenDirect`, `BlockMember`, `UnblockMember` and `SetDisappearingMessages`; creating, updating, deleting, assigning and
+    renaming and deleting categories; `OpenDirect`, `BlockMember`, `UnblockMember`, `SetDisappearingMessages` and `ResolveReport`; creating, updating, deleting, assigning and
     unassigning roles; `ChangeUsername`; the member-removal and invite calls, and `SetProfile`.
   - `default`: every other signed-in call (`EventService.Connect` counts once per stream).
 

@@ -190,6 +190,13 @@ public sealed class ChannelService
     // ── For the channel type modules ─────────────────────────────────────────
 
     /// <summary>
+    /// A channel by id with no access check, or null when there is none (never was, or deleted). For code that
+    /// already decided who may know about it, such as reports kept after their channel went.
+    /// </summary>
+    internal Task<ChannelRecord?> FindAsync(Guid channelId, CancellationToken cancellationToken) =>
+        channelId == Guid.Empty ? Task.FromResult<ChannelRecord?>(null) : _store.FindByIdAsync(channelId, cancellationToken);
+
+    /// <summary>
     /// Finds a channel and works out what the caller may do in it — the first thing any channel type's
     /// service does. A channel the caller may not see is reported as missing rather than forbidden,
     /// so the API cannot be used to enumerate channels somebody has been kept out of.

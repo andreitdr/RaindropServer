@@ -187,7 +187,7 @@ services.AddSingleton(new ServerIdentity(
         .. config.Notifications.Enabled ? [ServerIdentity.NotificationsCapability] : Array.Empty<string>(),
         ServerIdentity.HistoryAroundCapability, ServerIdentity.MessageUpdatesCapability, ServerIdentity.TypingCapability,
         ServerIdentity.PinsCapability, ServerIdentity.ChannelLayoutCapability, ServerIdentity.ProfilesCapability,
-        ServerIdentity.DisappearingMessagesCapability,
+        ServerIdentity.DisappearingMessagesCapability, ServerIdentity.ReportsCapability,
         .. config.Channels.AllowDirectMessages ? [ServerIdentity.DirectMessagesCapability] : Array.Empty<string>()
     ]
 });
@@ -311,7 +311,9 @@ while (true)
             Console.WriteLine("  events                   show how many clients are listening for events");
             Console.WriteLine("  voice                    list who is in which voice call");
             Console.WriteLine("  purge-plaintext          delete every message stored before end-to-end encryption");
-            Console.WriteLine("  reports                  show the most recently reported messages");
+            Console.WriteLine("  reports [all]            show the latest open reported messages, or every status with 'all'");
+            Console.WriteLine("  report-resolve <id> [note]  mark a report resolved");
+            Console.WriteLine("  report-dismiss <id> [note]  mark a report dismissed: it needed nothing");
             Console.WriteLine("  attachments              show how many files are stored, and how much room they take");
             Console.WriteLine("  quit                     stop the server");
             break;
@@ -378,7 +380,11 @@ while (true)
             break;
 
         case "reports":
-            await PrintReportsAsync();
+            await PrintReportsAsync(words);
+            break;
+
+        case "report-resolve" or "report-dismiss":
+            await ResolveReportAsync(words);
             break;
 
         case "attachments":
@@ -511,12 +517,14 @@ async Task PrintVoiceCallsAsync()
 
 // The latest reports: encrypted messages members revealed to moderators, each proven by its author's
 // device signature.
-async Task PrintReportsAsync()
+async Task PrintReportsAsync(string[] words)
 {
-    var reports = await server.Services.GetRequiredService<IMessageReportStore>().ListRecentAsync(20, CancellationToken.None);
+    var all = words.Length > 1 && words[1].Equals("all", StringComparison.OrdinalIgnoreCase);
+    var reports = await server.Services.GetRequiredService<IMessageReportStore>().ListAsync(
+        null, all ? [] : [ReportStatus.Open], null, 20, CancellationToken.None);
     if (reports.Count == 0)
     {
-        Console.WriteLine("  no messages have been reported");
+        Console.WriteLine(all ? "  no messages have been reported" : "  no open reports ('reports all' shows the closed ones)");
         return;
     }
 
@@ -525,9 +533,46 @@ async Task PrintReportsAsync()
         var channel = await channelStore.FindByIdAsync(report.ChannelId, CancellationToken.None);
         var author = await userStore.FindByIdAsync(report.AuthorId, CancellationToken.None);
         var reporter = await userStore.FindByIdAsync(report.ReporterId, CancellationToken.None);
-        Console.WriteLine($"  {report.ReportedAtUtc:u}  #{channel?.Name ?? report.ChannelId.ToString()}  " +
+        var place = channel is null ? "a deleted channel" : channel.IsDirect ? "a direct message" : $"#{channel.Name}";
+        Console.WriteLine($"  {report.ReportedAtUtc:u}  [{ReportStatusNames.Of(report.Status)}]  {place}  " +
                           $"{author?.Username ?? report.AuthorId.ToString()} (reported by {reporter?.Username ?? report.ReporterId.ToString()})");
         Console.WriteLine($"      \"{report.Body}\"" + (report.Reason is null ? "" : $"  — {report.Reason}"));
+
+        if (report.Status != ReportStatus.Open)
+        {
+            var closer = report.ResolvedBy is { } by
+                ? (await userStore.FindByIdAsync(by, CancellationToken.None))?.Username ?? by.ToString()
+                : "the console";
+            Console.WriteLine($"      {ReportStatusNames.Of(report.Status)} by {closer} at {report.ResolvedAtUtc:u}" +
+                              (report.ResolutionNote is null ? "" : $": {report.ResolutionNote}"));
+        }
+
+        Console.WriteLine($"      id {report.ReportId}");
+    }
+}
+
+// Closes a report from the console. Nothing is destroyed, so no 'yes' is asked for; moderators' screens
+// follow through the same event a moderator's own change sends.
+async Task ResolveReportAsync(string[] words)
+{
+    var dismiss = words[0].Equals("report-dismiss", StringComparison.OrdinalIgnoreCase);
+    if (words.Length < 2 || !Guid.TryParse(words[1], out var reportId))
+    {
+        Console.WriteLine($"  Usage: {words[0].ToLowerInvariant()} <id> [note] (the id 'reports' lists)");
+        return;
+    }
+
+    try
+    {
+        var note = words.Length > 2 ? string.Join(' ', words[2..]) : null;
+        var report = await server.Services.GetRequiredService<MessageReportService>().ResolveFromConsoleAsync(
+            new ResolveReportRequest(reportId, dismiss ? ReportStatus.Dismissed : ReportStatus.Resolved, note),
+            CancellationToken.None);
+        Console.WriteLine($"  The report is {ReportStatusNames.Of(report.Status)}.");
+    }
+    catch (Exception ex) when (ex is ApiException or DbException)
+    {
+        Console.WriteLine($"  {ex.Message}");
     }
 }
 

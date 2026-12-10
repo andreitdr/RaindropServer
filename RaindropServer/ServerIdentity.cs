@@ -147,4 +147,11 @@ public sealed record ServerIdentity(
     /// <c>Channel.disappear_after_seconds</c> and each message's <c>expires_at</c>.
     /// </summary>
     public const string DisappearingMessagesCapability = "messages.disappearing.v1";
+
+    /// <summary>
+    /// Moderators review reports: a status on each, <c>ResolveReport</c>, a paged and filtered
+    /// <c>ListReports</c> that lists every channel's with no channel named, and the
+    /// <c>message_report_updated</c> event.
+    /// </summary>
+    public const string ReportsCapability = "moderation.reports.v1";
 }

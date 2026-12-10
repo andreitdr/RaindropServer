@@ -13,7 +13,8 @@ internal sealed class RelationalMessageReportStore : RelationalStore, IMessageRe
     public const string Table = "raindrop_message_reports";
 
     private const string Columns =
-        "report_id, message_id, channel_id, author_id, device_id, reporter_id, body, reason, sent_at, reported_at";
+        "report_id, message_id, channel_id, author_id, device_id, reporter_id, body, reason, sent_at, reported_at, " +
+        "status, resolved_by, resolved_at, resolution_note";
 
     public RelationalMessageReportStore(RelationalDatabaseDriver driver, string connectionString)
         : base(driver, connectionString)
@@ -24,7 +25,8 @@ internal sealed class RelationalMessageReportStore : RelationalStore, IMessageRe
         ExecuteAsync(
             $"""
              INSERT INTO {Table} ({Columns})
-             VALUES (@report_id, @message_id, @channel_id, @author_id, @device_id, @reporter_id, @body, @reason, @sent_at, @reported_at)
+             VALUES (@report_id, @message_id, @channel_id, @author_id, @device_id, @reporter_id, @body, @reason, @sent_at, @reported_at,
+                     @status, @resolved_by, @resolved_at, @resolution_note)
              """,
             command =>
             {
@@ -38,6 +40,10 @@ internal sealed class RelationalMessageReportStore : RelationalStore, IMessageRe
                 AddValue(command, "@reason", report.Reason);
                 AddTimestamp(command, "@sent_at", report.MessageSentAtUtc);
                 AddTimestamp(command, "@reported_at", report.ReportedAtUtc);
+                AddValue(command, "@status", ReportStatusNames.Of(report.Status));
+                AddValue(command, "@resolved_by", report.ResolvedBy?.ToString());
+                AddTimestamp(command, "@resolved_at", report.ResolvedAtUtc);
+                AddValue(command, "@resolution_note", report.ResolutionNote);
             },
             cancellationToken);
 
@@ -59,6 +65,70 @@ internal sealed class RelationalMessageReportStore : RelationalStore, IMessageRe
             Read,
             cancellationToken);
 
+    public Task<IReadOnlyList<MessageReportRecord>> ListAsync(
+        Guid? channelId, IReadOnlyCollection<ReportStatus> statuses, MessageCursor? before, int limit,
+        CancellationToken cancellationToken)
+    {
+        var names = statuses.Select(ReportStatusNames.Of).Distinct().ToArray();
+        var conditions = new List<string>();
+
+        if (channelId is not null)
+            conditions.Add("channel_id = @channel_id");
+        if (names.Length > 0)
+            conditions.Add($"status IN ({string.Join(", ", names.Select((_, index) => $"@s{index}"))})");
+        if (before is not null)
+            conditions.Add("(reported_at < @before_at OR (reported_at = @before_at AND report_id < @before_id))");
+
+        var where = conditions.Count == 0 ? "" : $"WHERE {string.Join(" AND ", conditions)} ";
+
+        return ReadManyAsync(
+            Driver.ApplyRowLimit($"SELECT {Columns} FROM {Table} {where}ORDER BY reported_at DESC, report_id DESC", "@limit"),
+            command =>
+            {
+                if (channelId is { } channel)
+                    AddValue(command, "@channel_id", channel.ToString());
+
+                for (var index = 0; index < names.Length; index++)
+                    AddValue(command, $"@s{index}", names[index]);
+
+                if (before is { } cursor)
+                {
+                    AddTimestamp(command, "@before_at", cursor.SentAtUtc);
+                    AddValue(command, "@before_id", cursor.MessageId.ToString());
+                }
+
+                AddValue(command, "@limit", limit);
+            },
+            Read,
+            cancellationToken);
+    }
+
+    public Task<MessageReportRecord?> FindAsync(Guid reportId, CancellationToken cancellationToken) =>
+        FindOneAsync(
+            $"SELECT {Columns} FROM {Table} WHERE report_id = @report_id",
+            command => AddValue(command, "@report_id", reportId.ToString()),
+            Read,
+            cancellationToken);
+
+    public async Task<bool> SetStatusAsync(
+        Guid reportId, ReportStatus status, Guid? resolvedBy, DateTime? resolvedAtUtc, string? note,
+        CancellationToken cancellationToken) =>
+        await ExecuteAsync(
+            $"""
+             UPDATE {Table}
+             SET status = @status, resolved_by = @resolved_by, resolved_at = @resolved_at, resolution_note = @resolution_note
+             WHERE report_id = @report_id
+             """,
+            command =>
+            {
+                AddValue(command, "@status", ReportStatusNames.Of(status));
+                AddValue(command, "@resolved_by", resolvedBy?.ToString());
+                AddTimestamp(command, "@resolved_at", resolvedAtUtc);
+                AddValue(command, "@resolution_note", note);
+                AddValue(command, "@report_id", reportId.ToString());
+            },
+            cancellationToken) > 0;
+
     private MessageReportRecord Read(DbDataReader reader) => new(
         Guid.Parse(reader.GetString(0)),
         Guid.Parse(reader.GetString(1)),
@@ -69,5 +139,9 @@ internal sealed class RelationalMessageReportStore : RelationalStore, IMessageRe
         reader.GetString(6),
         reader.IsDBNull(7) ? null : reader.GetString(7),
         Driver.ReadTimestamp(reader, 8),
-        Driver.ReadTimestamp(reader, 9));
+        Driver.ReadTimestamp(reader, 9),
+        ReportStatusNames.Parse(reader.GetString(10)),
+        reader.IsDBNull(11) ? null : Guid.Parse(reader.GetString(11)),
+        reader.IsDBNull(12) ? null : Driver.ReadTimestamp(reader, 12),
+        reader.IsDBNull(13) ? null : reader.GetString(13));
 }
