@@ -154,6 +154,34 @@ pins most recently pinned first, each with its message as history gives it.
 - **Events.** Every change sends `pins.updated` with all of the channel's pins, to everyone who can see it.
   `PinMessage` and `UnpinMessage` share the `messages` rate-limit class.
 
+## Disappearing messages
+
+A text or direct channel can make its messages go a while after they are sent. `SetDisappearingMessages(channel_id,
+seconds)` takes 86400 (a day), 604800 (a week) or 2419200 (four weeks), and 0 to turn it off; anything else is
+`invalid_disappearing_time`. It needs `ManageMessages` in the channel, or, in a direct channel, being one of its two
+members. The capability is `messages.disappearing.v1` (`DisappearingMessagesCapability`, always advertised).
+`DisappearingMessageService` does the work, and the call uses the `changes` rate-limit class.
+
+- **Only messages sent afterwards.** The timer is the channel's `disappear_after_seconds`
+  (`ChannelSummary.DisappearAfterSeconds`). `TextChannelService.SendEncryptedAsync` stamps each new message with its
+  own `expires_at` (`TextMessageRecord.ExpiresAtUtc`, `ChannelMessage.ExpiresAtUtc`), so changing or clearing the
+  timer never touches messages already sent. An edit or reaction copies the expiry of its message
+  (`MessageUpdateRecord.ExpiresAtUtc`).
+- **Encrypted only.** Deleted plaintext is [archived](#the-deleted-message-archive) for the owner, so while a timer
+  is on `SendMessage` is refused with `encryption_required`, whatever `allowPlaintextMessages` says.
+- **The sweep.** `DisappearingMessageSweeper`, a hosted service, runs every 30 seconds and takes up to 200 expired
+  messages at a time (`ITextMessageStore.FindExpiredAsync`). For each it runs every
+  [`IMessageDeletionListener`](#imessagedeletionlistener--the-seam): the updates, files and pin go (a pin sends
+  `pins.updated`), and the archive skips encrypted messages. Then `RemoveAsync` deletes the rows for good, tombstones
+  included, with no tombstone left in their place.
+- **No event.** Nothing tells clients a message went. Each client reads `expires_at` and erases its own copy by its
+  own clock. Setting the timer sends `channel.updated` to everyone who can see the channel.
+- **Reports are kept.** A report about a message stays in `raindrop_message_reports` after the message goes: the
+  reporter revealed the text to the moderators on purpose.
+- **Not a promise.** A member can still copy or screenshot a message, or keep a client that never erases it.
+- **Storage.** Migration 0008 adds `expires_at` (indexed on `raindrop_encrypted_messages`) and the channel's
+  `disappear_after_seconds`; see [Database modules](database-modules.md#schema-migrations).
+
 ## Deletion is a tombstone
 
 **Deleting a message keeps the row.** The text is nulled and `deleted_at`/`deleted_by` are set, so the
@@ -307,7 +335,7 @@ On top of the [channel error codes](channels.md#error-codes): `invalid_message`,
 `message_too_long`, `message_not_found`, `invalid_cursor`, and for encryption `encryption_required`,
 `device_required`, `invalid_mls_message`, `wrong_group`, `group_not_found`, `stale_epoch`, and for
 reports `not_encrypted`, `invalid_attestation`, `invalid_reason`, and for updates `too_many_updates` and
-`update_not_found`, and for pins `too_many_pins`. A message carrying files can also
+`update_not_found`, and for pins `too_many_pins`, and for disappearing messages `invalid_disappearing_time`. A message carrying files can also
 be refused with the [attachment error codes](attachments.md#api) (`attachments_disabled`,
 `too_many_attachments`, `attachment_not_found`, `attachment_already_sent`, `upload_incomplete`,
 `invalid_attachment`).

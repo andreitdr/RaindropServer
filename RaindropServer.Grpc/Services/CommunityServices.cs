@@ -134,13 +134,25 @@ public sealed class ChannelGrpcService : Proto.ChannelService.ChannelServiceBase
     private readonly ChannelService _channels;
     private readonly ChannelLayoutService _layout;
     private readonly DirectMessageService _direct;
+    private readonly DisappearingMessageService _disappearing;
 
-    public ChannelGrpcService(ChannelService channels, ChannelLayoutService layout, DirectMessageService direct)
+    public ChannelGrpcService(
+        ChannelService channels, ChannelLayoutService layout, DirectMessageService direct,
+        DisappearingMessageService disappearing)
     {
         _channels = channels;
         _layout = layout;
         _direct = direct;
+        _disappearing = disappearing;
     }
+
+    public override async Task<Proto.SetDisappearingMessagesResponse> SetDisappearingMessages(
+        Proto.SetDisappearingMessagesRequest request, ServerCallContext context) =>
+        new()
+        {
+            Channel = (await _disappearing.SetAsync(context.Session(), Id(request.ChannelId, "channel_id"),
+                request.Seconds > int.MaxValue ? -1 : (int)request.Seconds, context.CancellationToken)).ToProto()
+        };
 
     public override async Task<Proto.OpenDirectResponse> OpenDirect(Proto.OpenDirectRequest request, ServerCallContext context) =>
         new()

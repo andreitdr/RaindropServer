@@ -305,6 +305,8 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<MessageUpdateService>();
         services.TryAddSingleton<TypingService>();
         services.TryAddSingleton<MessagePinService>();
+        services.TryAddSingleton<DisappearingMessageService>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, DisappearingMessageSweeper>());
 
         // Deleted messages are copied into the database before their text is destroyed. A plugin adds
         // its own IMessageDeletionListener beside this one; it does not replace it.

@@ -33,4 +33,11 @@ public interface IChannelStore
     /// — see <see cref="IChannelModule.DeleteContentsAsync"/>.
     /// </summary>
     Task DeleteAsync(Guid channelId, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Sets how long a channel's messages last from now on (schema migration 8), or clears it with null. Returns
+    /// whether the channel exists. A store written before disappearing messages refuses.
+    /// </summary>
+    Task<bool> SetDisappearAfterAsync(Guid channelId, int? seconds, CancellationToken cancellationToken) =>
+        throw new NotSupportedException($"{GetType().Name} cannot make messages disappear.");
 }

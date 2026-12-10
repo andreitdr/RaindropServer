@@ -123,7 +123,9 @@ read), `raindrop_message_reports` (reported encrypted messages, with the text th
 ([categories](channels.md#order-categories-and-topics); the same migration adds `sort_order`, `category_id` and
 `topic` columns to `raindrop_channels`) and `raindrop_member_blocks` ([direct messages](channels.md#direct-messages);
 the same migration adds `direct_a` and `direct_b` columns to `raindrop_channels`) and
-`raindrop_member_profiles` ([member profiles](members.md#profiles)).
+`raindrop_member_profiles` ([member profiles](members.md#profiles)); [disappearing messages](messages.md#disappearing-messages)
+add columns to existing tables (`disappear_after_seconds` on `raindrop_channels`, `expires_at` on
+`raindrop_encrypted_messages` and `raindrop_message_updates`).
 
 `CreateDeviceStore`, `CreateKeyBackupStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
@@ -229,7 +231,7 @@ SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (def
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
 enforces it). `All` holds `0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins`,
-`0005_channel_layout`, `0006_direct_messages` and `0007_member_profiles` so far. A migration that creates a table must also have that table in
+`0005_channel_layout`, `0006_direct_messages`, `0007_member_profiles` and `0008_disappearing_messages` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -252,6 +254,9 @@ fails otherwise.
   a direct channel, and creates `raindrop_member_blocks(blocker_id, blocked_id PK, created_at)`.
 - `0007_member_profiles` creates `raindrop_member_profiles(user_id PK, sealed_profile, updated_at)`: one row per
   member with a profile, the blob being sealed on the member's device.
+- `0008_disappearing_messages` adds `disappear_after_seconds` (nullable) to `raindrop_channels`, and a nullable
+  `expires_at` to `raindrop_encrypted_messages` and to `raindrop_message_updates`, with an index on
+  `raindrop_encrypted_messages(expires_at)` that the sweep reads.
 
 `IDatabaseDriver` also gained `CreateMemberProfileStore` (`IMemberProfileStore`, `RelationalMemberProfileStore`), with the
 same refusing default, and `CreateMessagePinStore` and `CreateChannelLayoutStore` (`IMessagePinStore`,

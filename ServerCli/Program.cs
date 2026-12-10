@@ -187,6 +187,7 @@ services.AddSingleton(new ServerIdentity(
         .. config.Notifications.Enabled ? [ServerIdentity.NotificationsCapability] : Array.Empty<string>(),
         ServerIdentity.HistoryAroundCapability, ServerIdentity.MessageUpdatesCapability, ServerIdentity.TypingCapability,
         ServerIdentity.PinsCapability, ServerIdentity.ChannelLayoutCapability, ServerIdentity.ProfilesCapability,
+        ServerIdentity.DisappearingMessagesCapability,
         .. config.Channels.AllowDirectMessages ? [ServerIdentity.DirectMessagesCapability] : Array.Empty<string>()
     ]
 });

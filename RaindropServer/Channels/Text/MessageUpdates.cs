@@ -25,7 +25,8 @@ public sealed record MessageUpdateRecord(
     Guid SenderDeviceId,
     long Epoch,
     byte[] Ciphertext,
-    DateTime SentAtUtc);
+    DateTime SentAtUtc,
+    DateTime? ExpiresAtUtc = null);
 
 /// <summary>Persistence for updates to messages.</summary>
 public interface IMessageUpdateStore
@@ -145,7 +146,7 @@ public sealed class MessageUpdateService
 
         var update = new MessageUpdateRecord(
             Guid.NewGuid(), message.MessageId, message.ChannelId, session.UserId, deviceId, epoch, request.Update,
-            MessageClock.Now(_time));
+            MessageClock.Now(_time), message.ExpiresAtUtc);
         await _updates.InsertAsync(update, cancellationToken);
 
         // Deleted while the update was on its way in: the deletion has been and gone, so nothing else would

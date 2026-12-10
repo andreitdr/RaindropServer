@@ -54,7 +54,7 @@ internal sealed class RelationalTextMessageStore : RelationalStore, ITextMessage
     public const string EncryptedTable = "raindrop_encrypted_messages";
 
     private const string EncryptedColumns =
-        "message_id, channel_id, author_id, device_id, epoch, ciphertext, sent_at, deleted_at, deleted_by";
+        "message_id, channel_id, author_id, device_id, epoch, ciphertext, sent_at, deleted_at, deleted_by, expires_at";
 
     private const string EncryptedSelectSql = $"SELECT {EncryptedColumns} FROM {EncryptedTable}";
 
@@ -80,7 +80,7 @@ internal sealed class RelationalTextMessageStore : RelationalStore, ITextMessage
         ExecuteAsync(
             $"""
              INSERT INTO {EncryptedTable} ({EncryptedColumns})
-             VALUES (@message_id, @channel_id, @author_id, @device_id, @epoch, @ciphertext, @sent_at, @deleted_at, @deleted_by)
+             VALUES (@message_id, @channel_id, @author_id, @device_id, @epoch, @ciphertext, @sent_at, @deleted_at, @deleted_by, @expires_at)
              """,
             command =>
             {
@@ -93,6 +93,7 @@ internal sealed class RelationalTextMessageStore : RelationalStore, ITextMessage
                 AddTimestamp(command, "@sent_at", message.SentAtUtc);
                 AddTimestamp(command, "@deleted_at", message.DeletedAtUtc);
                 AddValue(command, "@deleted_by", message.DeletedBy?.ToString());
+                AddTimestamp(command, "@expires_at", message.ExpiresAtUtc);
             },
             cancellationToken);
 
@@ -243,6 +244,41 @@ internal sealed class RelationalTextMessageStore : RelationalStore, ITextMessage
         }
     }
 
+    public Task<IReadOnlyList<TextMessageRecord>> FindExpiredAsync(
+        DateTime utcNow, int limit, CancellationToken cancellationToken) =>
+        ReadManyAsync(
+            Driver.ApplyRowLimit(
+                $"{EncryptedSelectSql} WHERE expires_at IS NOT NULL AND expires_at <= @now ORDER BY expires_at, message_id",
+                "@limit"),
+            command =>
+            {
+                AddTimestamp(command, "@now", utcNow);
+                AddValue(command, "@limit", limit);
+            },
+            ReadEncrypted,
+            cancellationToken);
+
+    public async Task<int> RemoveAsync(IReadOnlyCollection<Guid> messageIds, CancellationToken cancellationToken)
+    {
+        if (messageIds.Count == 0)
+            return 0;
+
+        var ids = messageIds.Distinct().ToList();
+        var parameters = string.Join(", ", ids.Select((_, index) => $"@m{index}"));
+        var removed = 0;
+        foreach (var table in new[] { Table, EncryptedTable })
+        {
+            removed += await ExecuteAsync($"DELETE FROM {table} WHERE message_id IN ({parameters})",
+                command =>
+                {
+                    for (var index = 0; index < ids.Count; index++)
+                        AddValue(command, $"@m{index}", ids[index].ToString());
+                },
+                cancellationToken);
+        }
+        return removed;
+    }
+
     public async Task<int> PurgePlaintextAsync(CancellationToken cancellationToken)
     {
         // What was said about them goes with them, and so do their pins.
@@ -264,7 +300,8 @@ internal sealed class RelationalTextMessageStore : RelationalStore, ITextMessage
         Ciphertext = reader.IsDBNull(5) ? null : reader.GetFieldValue<byte[]>(5),
         SentAtUtc = Driver.ReadTimestamp(reader, 6),
         DeletedAtUtc = reader.IsDBNull(7) ? null : Driver.ReadTimestamp(reader, 7),
-        DeletedBy = reader.IsDBNull(8) ? null : Guid.Parse(reader.GetString(8))
+        DeletedBy = reader.IsDBNull(8) ? null : Guid.Parse(reader.GetString(8)),
+        ExpiresAtUtc = reader.IsDBNull(9) ? null : Driver.ReadTimestamp(reader, 9)
     };
 
     private TextMessageRecord Read(DbDataReader reader) => new()

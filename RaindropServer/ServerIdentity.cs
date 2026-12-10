@@ -141,4 +141,10 @@ public sealed record ServerIdentity(
     /// <c>profile_updated_at</c> and the <c>member_profile</c> event.
     /// </summary>
     public const string ProfilesCapability = "members.profiles.v1";
+
+    /// <summary>
+    /// Text channels can make their messages disappear: <c>SetDisappearingMessages</c>,
+    /// <c>Channel.disappear_after_seconds</c> and each message's <c>expires_at</c>.
+    /// </summary>
+    public const string DisappearingMessagesCapability = "messages.disappearing.v1";
 }

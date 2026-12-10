@@ -242,7 +242,8 @@ public sealed class ChannelService
         channel.Position,
         channel.CategoryId,
         channel.Topic,
-        channel.IsDirect ? channel.Participants : null);
+        channel.IsDirect ? channel.Participants : null,
+        channel.DisappearAfterSeconds);
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 

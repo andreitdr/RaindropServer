@@ -41,7 +41,8 @@ public record ChannelMessage(
     long? Epoch = null,
     Guid? SenderDeviceId = null,
     IReadOnlyList<MessageAttachment>? Attachments = null,
-    IReadOnlyList<MessageUpdateRecord>? Updates = null);
+    IReadOnlyList<MessageUpdateRecord>? Updates = null,
+    DateTime? ExpiresAtUtc = null);
 
 /// <summary>An encrypted file a message carries, as far as the server can describe it.</summary>
 /// <param name="AttachmentId">What to pass to <c>AttachmentService.Download</c>.</param>

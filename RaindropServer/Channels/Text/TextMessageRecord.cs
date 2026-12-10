@@ -51,6 +51,12 @@ public sealed record TextMessageRecord
     /// <summary>Which of the author's devices sent an encrypted message; null for a plaintext one.</summary>
     public Guid? SenderDeviceId { get; init; }
 
+    /// <summary>
+    /// When it disappears, in a channel whose messages do; null when it stays. Only encrypted messages carry
+    /// one: plaintext is refused where messages disappear.
+    /// </summary>
+    public DateTime? ExpiresAtUtc { get; init; }
+
     /// <summary>Whether this is an end-to-end encrypted message, deleted or not.</summary>
     public bool IsEncrypted => Epoch is not null;
 

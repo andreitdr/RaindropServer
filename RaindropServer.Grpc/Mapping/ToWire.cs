@@ -117,6 +117,8 @@ internal static class ToWire
             wire.Topic = topic;
         if (channel.ParticipantIds is { } participants)
             wire.ParticipantIds.AddRange(participants.Select(Text));
+        if (channel.DisappearAfterSeconds is { } seconds)
+            wire.DisappearAfterSeconds = (uint)seconds;
 
         return wire;
     }
@@ -171,6 +173,8 @@ internal static class ToWire
             wire.Attachments.Add(attachments.Select(ToProto));
         if (message.Updates is { } updates)
             wire.Updates.Add(updates.Select(ToProto));
+        if (message.ExpiresAtUtc is { } expires)
+            wire.ExpiresAt = Time(expires);
 
         return wire;
     }
@@ -184,7 +188,8 @@ internal static class ToWire
         SentAt = Time(update.SentAtUtc),
         Ciphertext = Bytes(update.Ciphertext),
         Epoch = update.Epoch,
-        SenderDeviceId = Text(update.SenderDeviceId)
+        SenderDeviceId = Text(update.SenderDeviceId),
+        ExpiresAt = update.ExpiresAtUtc is { } expires ? Time(expires) : null
     };
 
     public static Proto.MessagePin ToProto(this MessagePinRecord pin) => new()

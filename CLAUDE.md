@@ -77,6 +77,9 @@ They cover:
 - typing (`TypingTests.cs`): who may say it, who hears it, the one-per-second limit and the gRPC event
 - pinned messages (`MessagePinTests.cs`): who may pin, the limit of 50, unpinning with the message or its
   channel, and the `pins.updated` event
+- disappearing messages (`DisappearingMessageTests.cs`): the store on every database, the service rules (allowed
+  times, `manage_messages` or, in a direct channel, either member, plaintext refused while a timer is on), the
+  sweep and its listeners, and gRPC end to end
 - channel order, categories and topics (`ChannelLayoutTests.cs`): the order `ListChannels` gives, topic and
   category rules, arranging, and the per-recipient `channel.layout` event
 - direct messages (`DirectMessageTests.cs`): one channel per pair, the reserved name, who may open one, that
@@ -406,6 +409,15 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   which message is pinned, never what it says. Stored in `raindrop_message_pins` (migration 0004); deleting a
   message or channel removes pins (`MessagePinDeletionListener`), as does `purge-plaintext`. Every change
   sends `pins.updated` with all of the channel's pins. Pin and unpin use the `messages` rate-limit class.
+- **Disappearing messages** (`Channels/Text/DisappearingMessages.cs`, [`docs/messages.md`](docs/messages.md#disappearing-messages)):
+  `SetDisappearingMessages` (`DisappearingMessageService.SetAsync`), capability `messages.disappearing.v1`
+  (`DisappearingMessagesCapability`, always advertised). A text or direct channel keeps `disappear_after_seconds`
+  (86400, 604800 or 2419200; 0 clears; `invalid_disappearing_time`); needs `ManageMessages`, or being a member of
+  a direct channel. It applies to messages sent afterwards: `SendEncryptedAsync` stamps each with `expires_at`, and
+  its updates copy it. Plaintext is refused while the timer is on (`encryption_required`), because deleted
+  plaintext is archived. `DisappearingMessageSweeper` (hosted, every 30 s, batches of 200) runs every
+  `IMessageDeletionListener` (updates, pins, files) and then removes the rows, tombstones too, with no event;
+  clients go by their own clock. Reports about a message are kept. Migration 0008; `changes` rate-limit class.
 - **Attachments** (`RaindropServer/Attachments/`, full reference [`docs/attachments.md`](docs/attachments.md)):
   files are encrypted by the sender under a per-file key (the Rust core's chunked `raindrop/attachment/v1`
   format), streamed up as ciphertext (`Upload`, a client stream of 256 KiB frames the service writes in
@@ -977,13 +989,14 @@ tables, so existing databases gain them without an `ALTER`. The first real migra
 `raindrop_invites` and `raindrop_invite_uses` (0002), `raindrop_message_updates` (0003), `raindrop_message_pins` (0004),
 `raindrop_channel_categories` plus `sort_order`, `category_id` and `topic` columns on `raindrop_channels` (0005),
 `raindrop_member_blocks` plus `direct_a` and `direct_b` columns on `raindrop_channels` (0006),
-and `raindrop_member_profiles` (0007).
+`raindrop_member_profiles` (0007), and `disappear_after_seconds` on `raindrop_channels` plus `expires_at` on
+`raindrop_encrypted_messages` and `raindrop_message_updates` (0008).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
 is a numbered `SchemaMigration` in `RaindropServer/Data/Migrations/` (listed in `SchemaMigrations.All`,
 numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migrations`. `All` holds
-`0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins`, `0005_channel_layout`, `0006_direct_messages` and `0007_member_profiles` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0001_server_bans`, `0002_invites`, `0003_message_updates`, `0004_message_pins`, `0005_channel_layout`, `0006_direct_messages`, `0007_member_profiles` and `0008_disappearing_messages` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded

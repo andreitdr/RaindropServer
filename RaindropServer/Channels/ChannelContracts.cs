@@ -18,6 +18,7 @@ namespace RaindropServer.Channels;
 /// <param name="CategoryId">The category it is in, or null.</param>
 /// <param name="Topic">What it is about, or null.</param>
 /// <param name="ParticipantIds">For a direct channel (type <c>direct</c>), its two members.</param>
+/// <param name="DisappearAfterSeconds">How long a message sent here now lasts; null when messages stay.</param>
 public record ChannelSummary(
     Guid ChannelId,
     string Type,
@@ -28,7 +29,8 @@ public record ChannelSummary(
     int Position = 0,
     Guid? CategoryId = null,
     string? Topic = null,
-    IReadOnlyList<Guid>? ParticipantIds = null);
+    IReadOnlyList<Guid>? ParticipantIds = null,
+    int? DisappearAfterSeconds = null);
 
 // ── Requests ─────────────────────────────────────────────────────────────────
 

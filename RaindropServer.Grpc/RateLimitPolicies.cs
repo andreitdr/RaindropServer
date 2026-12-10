@@ -37,6 +37,7 @@ public static class RateLimitPolicies
         ["/raindrop.v1.ChannelService/OpenDirect"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.ChannelService/BlockMember"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.ChannelService/UnblockMember"] = RateLimitOptions.ChangesPolicy,
+        ["/raindrop.v1.ChannelService/SetDisappearingMessages"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.RoleService/CreateRole"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.RoleService/UpdateRole"] = RateLimitOptions.ChangesPolicy,
         ["/raindrop.v1.RoleService/DeleteRole"] = RateLimitOptions.ChangesPolicy,

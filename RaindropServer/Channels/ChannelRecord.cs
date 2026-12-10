@@ -52,6 +52,11 @@ public sealed record ChannelRecord
     /// <summary>A text channel between two members, and nobody else.</summary>
     public bool IsDirect => DirectA is not null && DirectB is not null;
 
+    /// <summary>
+    /// How long a message sent here now lasts, in seconds; null when messages stay (schema migration 8).
+    /// </summary>
+    public int? DisappearAfterSeconds { get; init; }
+
     /// <summary>A direct channel's two members; empty for any other channel.</summary>
     public IReadOnlyList<Guid> Participants => IsDirect ? [DirectA!.Value, DirectB!.Value] : [];
 }

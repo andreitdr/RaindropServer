@@ -58,4 +58,19 @@ public interface ITextMessageStore
     /// </summary>
     Task<int> PurgePlaintextAsync(CancellationToken cancellationToken) =>
         throw new NotSupportedException($"{GetType().Name} cannot purge plaintext messages.");
+
+    /// <summary>
+    /// Up to <paramref name="limit"/> messages whose <see cref="TextMessageRecord.ExpiresAtUtc"/> is at or before
+    /// <paramref name="utcNow"/>, tombstones included, soonest first. A store written before disappearing
+    /// messages refuses.
+    /// </summary>
+    Task<IReadOnlyList<TextMessageRecord>> FindExpiredAsync(DateTime utcNow, int limit, CancellationToken cancellationToken) =>
+        throw new NotSupportedException($"{GetType().Name} cannot find expired messages.");
+
+    /// <summary>
+    /// Removes messages outright, rows and all: what a disappearing message leaves is nothing, not a tombstone.
+    /// Returns how many went.
+    /// </summary>
+    Task<int> RemoveAsync(IReadOnlyCollection<Guid> messageIds, CancellationToken cancellationToken) =>
+        throw new NotSupportedException($"{GetType().Name} cannot remove messages.");
 }

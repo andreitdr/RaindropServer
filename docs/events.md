@@ -74,7 +74,7 @@ which is how a plugin adds its own. `ProtobufEventEncoder` maps each built-in na
 | `message_reported` (`message.reported`) | `MessageReport`: an encrypted message a member reported, its text proven by the author's attestation. See [Messages](messages.md#reporting-an-encrypted-message) | members with `manage_messages` in the channel |
 | `channel_created` (`channel.created`) | `Channel`, with the **recipient's own** `your_permissions` | members who can see it |
 | `channel_renamed` (`channel.renamed`) | `Channel`, with the recipient's own `your_permissions` | members who can see it |
-| `channel_updated` (`channel.updated`) | `Channel` with its new topic, and the recipient's own `your_permissions`. See [Channels](channels.md#order-categories-and-topics) | members who can see it |
+| `channel_updated` (`channel.updated`) | `Channel` with its new topic, and the recipient's own `your_permissions`. See [Channels](channels.md#order-categories-and-topics). Also sent when a channel's [disappearing-messages timer](messages.md#disappearing-messages) changes | members who can see it |
 | `channel_layout` (`channel.layout`) | `ChannelLayout`: every category and where each channel the recipient can see sits. Sent whenever channels or categories are moved, added, renamed or removed | everyone, each with the channels they can see |
 | `channel_deleted` (`channel.deleted`) | `ChannelDeletedEvent` | members who could see it |
 | `member_joined` (`member.joined`) | `MemberEvent`: registered or rejoined | everyone |

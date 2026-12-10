@@ -16,7 +16,8 @@ public static class SchemaMigrations
         new Migration0004MessagePins(),
         new Migration0005ChannelLayout(),
         new Migration0006DirectMessages(),
-        new Migration0007MemberProfiles()
+        new Migration0007MemberProfiles(),
+        new Migration0008DisappearingMessages()
     ]);
 
     /// <summary>

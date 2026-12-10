@@ -8,7 +8,7 @@ internal sealed class RelationalMessageUpdateStore : RelationalStore, IMessageUp
 {
     public const string Table = "raindrop_message_updates";
 
-    private const string Columns = "update_id, message_id, channel_id, author_id, device_id, epoch, ciphertext, sent_at";
+    private const string Columns = "update_id, message_id, channel_id, author_id, device_id, epoch, ciphertext, sent_at, expires_at";
 
     /// <summary>How many ids one query names, well under the fewest parameters any of the databases allows.</summary>
     private const int IdsPerQuery = 500;
@@ -26,7 +26,7 @@ internal sealed class RelationalMessageUpdateStore : RelationalStore, IMessageUp
         ExecuteAsync(
             $"""
              INSERT INTO {Table} ({Columns})
-             VALUES (@update_id, @message_id, @channel_id, @author_id, @device_id, @epoch, @ciphertext, @sent_at)
+             VALUES (@update_id, @message_id, @channel_id, @author_id, @device_id, @epoch, @ciphertext, @sent_at, @expires_at)
              """,
             command =>
             {
@@ -38,6 +38,7 @@ internal sealed class RelationalMessageUpdateStore : RelationalStore, IMessageUp
                 AddValue(command, "@epoch", update.Epoch);
                 AddBytes(command, "@ciphertext", update.Ciphertext);
                 AddTimestamp(command, "@sent_at", update.SentAtUtc);
+                AddTimestamp(command, "@expires_at", update.ExpiresAtUtc);
             },
             cancellationToken);
 
@@ -110,5 +111,6 @@ internal sealed class RelationalMessageUpdateStore : RelationalStore, IMessageUp
         Guid.Parse(reader.GetString(4)),
         reader.GetInt64(5),
         reader.GetFieldValue<byte[]>(6),
-        Driver.ReadTimestamp(reader, 7));
+        Driver.ReadTimestamp(reader, 7),
+        reader.IsDBNull(8) ? null : Driver.ReadTimestamp(reader, 8));
 }

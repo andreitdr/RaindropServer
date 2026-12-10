@@ -15,14 +15,14 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
 
     private const string Columns =
         "channel_id, channel_type, name, name_normalized, created_by, created_at, sort_order, category_id, topic, " +
-        "direct_a, direct_b";
+        "direct_a, direct_b, disappear_after_seconds";
 
     private const string SelectSql = $"SELECT {Columns} FROM {Table}";
 
     private const string InsertSql =
         $"INSERT INTO {Table} ({Columns}) VALUES " +
         "(@channel_id, @channel_type, @name, @name_normalized, @created_by, @created_at, @sort_order, @category_id, @topic, " +
-        "@direct_a, @direct_b)";
+        "@direct_a, @direct_b, @disappear_after_seconds)";
 
     private const string UpdateSql =
         $"UPDATE {Table} SET name = @name, name_normalized = @name_normalized, topic = @topic " +
@@ -88,6 +88,15 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
             throw new InvalidOperationException($"No channel row exists for id {channel.ChannelId}.");
     }
 
+    public async Task<bool> SetDisappearAfterAsync(Guid channelId, int? seconds, CancellationToken cancellationToken) =>
+        await ExecuteAsync($"UPDATE {Table} SET disappear_after_seconds = @seconds WHERE channel_id = @channel_id",
+            command =>
+            {
+                AddValue(command, "@channel_id", channelId.ToString());
+                AddValue(command, "@seconds", seconds);
+            },
+            cancellationToken) > 0;
+
     public Task DeleteAsync(Guid channelId, CancellationToken cancellationToken) =>
         ExecuteAsync($"DELETE FROM {Table} WHERE channel_id = @channel_id",
             command => AddValue(command, "@channel_id", channelId.ToString()),
@@ -107,7 +116,8 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
         CategoryId = reader.IsDBNull(7) ? null : Guid.Parse(reader.GetString(7)),
         Topic = reader.IsDBNull(8) ? null : reader.GetString(8),
         DirectA = reader.IsDBNull(9) ? null : Guid.Parse(reader.GetString(9)),
-        DirectB = reader.IsDBNull(10) ? null : Guid.Parse(reader.GetString(10))
+        DirectB = reader.IsDBNull(10) ? null : Guid.Parse(reader.GetString(10)),
+        DisappearAfterSeconds = reader.IsDBNull(11) ? null : Convert.ToInt32(reader.GetValue(11))
     };
 
     private void Bind(DbCommand command, ChannelRecord channel)
@@ -123,6 +133,7 @@ internal sealed class RelationalChannelStore : RelationalStore, IChannelStore
         AddValue(command, "@topic", channel.Topic);
         AddValue(command, "@direct_a", channel.DirectA?.ToString());
         AddValue(command, "@direct_b", channel.DirectB?.ToString());
+        AddValue(command, "@disappear_after_seconds", channel.DisappearAfterSeconds);
     }
 
     /// <summary>

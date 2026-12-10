@@ -173,6 +173,7 @@ All authenticated. `raindrop.v1.ChannelService`:
 | `BlockMember` | Stop a member and the caller writing to each other in direct messages |
 | `UnblockMember` | Lift a block |
 | `ListBlocked` | Whom the caller has blocked |
+| `SetDisappearingMessages` | Make messages sent from now on disappear after a day, a week or four weeks, or stop (`seconds` 0) — needs `ManageMessages`, or being a member of a direct channel; see [Messages](messages.md#disappearing-messages) |
 | `DeleteChannel` | Delete it and everything in it — needs `DeleteChannels`. The messages are [copied to the archive](messages.md#the-deleted-message-archive) first |
 
 Messages (`TextChannelService`) are documented in [Messages](messages.md), and calls (`VoiceService`)
@@ -184,7 +185,8 @@ Defined in [`RaindropServer/Channels/ChannelContracts.cs`](../RaindropServer/Cha
 on the wire a channel is `raindrop.v1.Channel`, its type an open string:
 
 - `ChannelSummary(ChannelId, Type, Name, CreatedBy, CreatedAtUtc, YourPermissions, Position, CategoryId?,
-  Topic?, ParticipantIds?)` — `Type` is `text`, `voice` or `direct`; `ParticipantIds` is set only for `direct`.
+  Topic?, ParticipantIds?, DisappearAfterSeconds?)` — `Type` is `text`, `voice` or `direct`; `ParticipantIds` is set only for `direct`;
+  `DisappearAfterSeconds` is set while the channel's messages [disappear](messages.md#disappearing-messages).
 - `CreateChannelRequest(Type, Name)`
 - `ChannelRequest(ChannelId)`
 - `RenameChannelRequest(ChannelId, Name)`
@@ -197,7 +199,7 @@ On top of the [user error codes](users.md#error-codes): `invalid_channel_type`,
 `channel_type_unsupported`, `invalid_channel_name`, `channel_name_taken`, `channel_not_found`,
 `wrong_channel_type`, `missing_permission`, and for the layout `topic_too_long`, `invalid_category_name`,
 `category_not_found`, `too_many_categories`, `invalid_arrangement`, and for direct messages
-`direct_messages_disabled`, `invalid_direct` and `member_not_found`. Voice adds its own — see [Voice](voice.md#voice-api).
+`direct_messages_disabled`, `invalid_direct` and `member_not_found`, and `invalid_disappearing_time`. Voice adds its own — see [Voice](voice.md#voice-api).
 
 ## Related
 

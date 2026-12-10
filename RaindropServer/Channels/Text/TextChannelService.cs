@@ -63,6 +63,11 @@ public sealed class TextChannelService
             throw ApiException.BadRequest("encryption_required",
                 "This server only accepts end-to-end encrypted messages. Update your client.");
 
+        // Deleted plaintext is archived for the server's owner, so it could not disappear.
+        if (access.Channel.DisappearAfterSeconds is not null)
+            throw ApiException.BadRequest("encryption_required",
+                "Messages here disappear, so they have to be end-to-end encrypted. Update your client.");
+
         var content = ValidateContent(request.Content);
 
         var message = new TextMessageRecord
@@ -93,6 +98,7 @@ public sealed class TextChannelService
     {
         var access = await _channels.ResolveAsync(session.UserId, request.ChannelId, ChannelType.Text, cancellationToken);
         var (deviceId, epoch) = await _gate.CheckAsync(session, access, request.Message, cancellationToken);
+        var now = UtcNow;
 
         var message = new TextMessageRecord
         {
@@ -102,7 +108,8 @@ public sealed class TextChannelService
             Ciphertext = request.Message,
             Epoch = epoch,
             SenderDeviceId = deviceId,
-            SentAtUtc = UtcNow
+            SentAtUtc = now,
+            ExpiresAtUtc = access.Channel.DisappearAfterSeconds is { } seconds ? now.AddSeconds(seconds) : null
         };
 
         // Files are claimed for the message before it is stored, so two messages can never both carry
@@ -360,5 +367,6 @@ public sealed class TextChannelService
         message.Epoch,
         message.SenderDeviceId,
         message.IsDeleted ? null : attachments,
-        message.IsDeleted || updates is not { Count: > 0 } ? null : updates);
+        message.IsDeleted || updates is not { Count: > 0 } ? null : updates,
+        message.ExpiresAtUtc);
 }
