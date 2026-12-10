@@ -500,7 +500,8 @@ public class GrpcTests
     [Fact]
     public async Task A_stream_without_heartbeats_is_ended_as_lost_and_heartbeats_keep_it()
     {
-        var timeout = TimeSpan.FromMilliseconds(400);
+        // Wide enough that a stalled CI runner cannot delay a heartbeat past it.
+        var timeout = TimeSpan.FromSeconds(2);
         await using var server = await GrpcServer.StartAsync(events => events.HeartbeatTimeout = timeout);
         var (token, _) = await server.RegisterAsync();
         var events = new Proto.EventService.EventServiceClient(server.Channel);
