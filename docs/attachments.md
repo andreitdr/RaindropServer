@@ -22,7 +22,7 @@ declared extension, and its size**, which is exactly what the owner's rules are 
 | Rule (`raindrop.json`) | Enforced on | Trust |
 |---|---|---|
 | `maximumFileSizeMegabytes`, `…ByExtension` | the declared ciphertext length, which **fixes the plaintext length exactly** (`AttachmentFormat`: `ciphertext = 20 + plaintext + 16 × max(1, ⌈plaintext / 65536⌉)`); an impossible length is refused, and the bytes that arrive can never exceed it | exact, trusts nothing |
-| `allowedExtensions` / `blockedExtensions` / `allowFilesWithoutExtension` | the extension the upload declares | a modified client could lie. The receiving client compares the declared extension with the file name inside the encrypted message and refuses to preview a file whose two disagree |
+| `allowedExtensions` / `blockedExtensions` / `allowFilesWithoutExtension` | the extension the upload declares | a modified client could lie. The receiving client compares the declared extension with the file name inside the encrypted message and refuses to preview a file whose two disagree, and both clients check the file's first bytes (its signature) against its extension, so a `.mp4` that is really a program is neither sent nor played; the server cannot, since it never sees plaintext |
 | `maximumFilesPerMessage`, `maximumPendingUploadsPerMember`, `pendingUploadExpiryHours` | the server's own records | exact |
 | `preview.*` | nothing; served to clients through `GetAttachmentPolicy` | a hint for clients, which render previews themselves (the server cannot make a thumbnail of a file it cannot read, so the **sender** uploads one as its own `thumbnail` attachment) |
 
