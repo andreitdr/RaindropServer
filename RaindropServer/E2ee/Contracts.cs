@@ -21,7 +21,11 @@ public record DeviceSummary(Guid DeviceId, byte[] Certificate, DateTime CreatedA
 /// <param name="UserId">The user.</param>
 /// <param name="IdentityKey">Their public identity key, or null before their first device is registered.</param>
 /// <param name="Devices">Their active devices, oldest first.</param>
-public record UserDevices(Guid UserId, byte[]? IdentityKey, IReadOnlyList<DeviceSummary> Devices);
+/// <param name="ResetAtUtc">When that key took another's place; null for an account's first.</param>
+/// <param name="ResetReason">Why it did.</param>
+public record UserDevices(
+    Guid UserId, byte[]? IdentityKey, IReadOnlyList<DeviceSummary> Devices,
+    DateTime? ResetAtUtc = null, IdentityResetReason ResetReason = IdentityResetReason.Unknown);
 
 public record ListDevicesResponse(IReadOnlyList<UserDevices> Users);
 
@@ -67,7 +71,8 @@ public static class E2eeEventTypes
 public record DeviceEvent(Guid UserId, Guid DeviceId, byte[] Certificate);
 
 /// <param name="UserId">The user whose identity key was reset.</param>
-public record IdentityResetEvent(Guid UserId);
+/// <param name="Reason">Why.</param>
+public record IdentityResetEvent(Guid UserId, IdentityResetReason Reason);
 
 /// <summary>A device waiting to be let in without an authenticator code.</summary>
 /// <param name="DeviceId">The device.</param>

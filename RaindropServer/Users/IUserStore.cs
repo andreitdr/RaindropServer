@@ -23,6 +23,22 @@ public interface IUserStore
     Task UpdateAsync(UserRecord user, CancellationToken cancellationToken);
 
     /// <summary>
+    /// Records a login: sets only the last-login time, and only while the row is still
+    /// <see cref="UserStatus.Active"/>. Returns whether a row changed. Nothing else is written, so a record
+    /// read earlier can never put a stale status or name back.
+    /// </summary>
+    Task<bool> TryRecordLoginAsync(Guid userId, DateTime loginAtUtc, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Moves a user to <paramref name="status"/> with the given departure and expiry times, only while the
+    /// row is still in <paramref name="expected"/>. Returns whether a row changed. The name and the
+    /// other columns are not touched.
+    /// </summary>
+    Task<bool> TryTransitionAsync(
+        Guid userId, UserStatus expected, UserStatus status, DateTime? leftAtUtc, DateTime? dataExpiresAtUtc,
+        CancellationToken cancellationToken);
+
+    /// <summary>
     /// Every user in one lifecycle state, ordered by normalized username. Asking for
     /// <see cref="UserStatus.Active"/> is what produces the server's roster.
     /// </summary>

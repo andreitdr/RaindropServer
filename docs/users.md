@@ -29,7 +29,11 @@ The state machine to keep straight is [`UserStatus`](../RaindropServer/Users/Use
     [`RetentionCleanupService`](../RaindropServer/Users/RetentionCleanupService.cs) sweeps expired
     preserved accounts on a timer and at startup.
   - `Erased` nulls the username immediately. The account's public identity key is kept (its devices
-    are revoked), so the id can come back only with the identity that held it (see below).
+    are revoked), so the id can come back only with the identity that held it (see below). What is bound
+    to that key is kept with it: the recovery authority (a random public key, a sealed blob and a lookup id)
+    and, for 30 days, the displaced authenticators, with the current authenticator moved among them, so
+    erasing and registering the id again cannot take the owner's recovery words away
+    ([E2EE](e2ee.md#replacing-the-identity)).
   - Before either is written, every registered [`ILeaveGuard`](../RaindropServer/Users/ILeaveGuard.cs)
     may refuse the leave by throwing. The roles subsystem's `OwnerLeaveGuard` refuses an *erasing*
     leave by the only owner (`last_owner`): nobody could ever log in as that UUID again, so the server
@@ -39,7 +43,7 @@ The state machine to keep straight is [`UserStatus`](../RaindropServer/Users/Use
   - Once the account row is erased, `UserService.LeaveAsync` and `RetentionCleanupService` (for a
     preserved account whose window closed) call every registered
     [`IErasureListener`](../RaindropServer/Users/IErasureListener.cs). `ErasedMemberCleanup` is the
-    E2EE one: it revokes the devices and drops what was kept for them, but keeps the identity key. A
+    E2EE one: it revokes the devices and drops the vault, authenticator and waits, but keeps the identity key and the recovery authority. A
     listener that throws is reported and stepped over. Register yours with `TryAddEnumerable`.
 - **A moderator can remove a member** (`Removed`, state name `removed`): kicked until a time, or banned
   ([Members](members.md#removing-members-kick-and-ban)). The account keeps its username and data, with no
@@ -78,6 +82,7 @@ An account belongs to whoever holds a device key that the account's identity key
 | The first for a UUID with no account (or an erased one) | signature + certificate + username | The account is created, the certificate establishes its identity key |
 | Anything on an account that left with data preserved | as above | The account is restored |
 | Anything on a removed account | – | Refused (`banned`) while the removal is in force, **before** any device is added (`CheckReturningAsync`); once it is over, signs in as normal |
+| New, with `identity_replacement` (a new identity approved by the recovery words) | signature + certificate (a **different** identity key) + the authority's signature, + a code if the account has an authenticator | The account's identity is replaced and this device is its only one ([E2EE](e2ee.md#replacing-the-identity)) |
 | New, with a claim code from the server's owner | signature + certificate (any identity) + `claim_code` | The account's old identity is reset and this one takes over ([E2EE](e2ee.md#reclaiming-an-account)) |
 
 The session is **bound to the device from the start** (`UserService.OpenDeviceSessionAsync`), so there is

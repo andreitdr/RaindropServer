@@ -428,6 +428,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<DeviceService>();
         services.TryAddSingleton<IPairingRelay, InMemoryPairingRelay>();
         services.TryAddSingleton<Security.RequestThrottle>();
+        services.TryAddSingleton<AccountGate>();
         services.TryAddSingleton<AccountSecurityService>();
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IDeviceListener, AccountSecurityService>(
             sp => sp.GetRequiredService<AccountSecurityService>()));
@@ -485,6 +486,7 @@ public static class ServiceCollectionExtensions
         services.AddSingleton(driver.CreateIdentityVaultStore(options));
         services.AddSingleton(driver.CreateAuthenticatorStore(options));
         services.AddSingleton(driver.CreateRecoveryStore(options));
+        services.AddSingleton(driver.CreateIdentityReplacementStore(options));
         services.AddSingleton(driver.CreateMlsGroupStore(options));
         services.AddSingleton(driver.CreateKeyPackageStore(options));
         services.AddSingleton(driver.CreateWelcomeStore(options));

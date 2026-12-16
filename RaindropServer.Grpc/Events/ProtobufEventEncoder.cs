@@ -119,7 +119,7 @@ public sealed class ProtobufEventEncoder : IEventEncoder
         (E2eeEventTypes.DeviceAdded, DeviceEvent device) => new() { DeviceAdded = Device(device) },
         (E2eeEventTypes.DeviceRevoked, DeviceEvent device) => new() { DeviceRevoked = Device(device) },
         (E2eeEventTypes.IdentityReset, IdentityResetEvent reset) =>
-            new() { IdentityReset = new Proto.IdentityResetEvent { UserId = Text(reset.UserId) } },
+            new() { IdentityReset = new Proto.IdentityResetEvent { UserId = Text(reset.UserId), Reason = reset.Reason.ToProto() } },
         (DeliveryEventTypes.Handshake, HandshakeEvent handshake) => new()
         {
             Handshake = new Proto.HandshakeEvent

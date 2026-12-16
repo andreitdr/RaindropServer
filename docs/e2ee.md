@@ -42,8 +42,9 @@ Code: [`RaindropServer/E2ee/`](../RaindropServer/E2ee); on the wire `raindrop.v1
 [`E2eeServices.cs`](../RaindropServer.Grpc/Services/E2eeServices.cs). Capabilities in `GetServerInfo`:
 `e2ee.devices.v1` (identities), `e2ee.delivery.v1` (the delivery service), `e2ee.group-reset.v1` (group
 generations: a broken group is [replaced](#recovering-a-broken-group), and every commit is attributed to
-its device) and `e2ee.voice.v1` (calls are end-to-end encrypted, so clients refuse to join one they cannot
-encrypt).
+its device), `e2ee.voice.v1` (calls are end-to-end encrypted, so clients refuse to join one they cannot
+encrypt) and `identity.replacement.v1` (a person can [replace their identity](#replacing-the-identity)
+with their recovery words).
 
 ## The model
 
@@ -74,6 +75,7 @@ clients, not trusted.
 | Refuse to store or deliver things (denial of service) | Sign as a user or read what they encrypt |
 | See who has how many devices, and when they were added | Add a device to a user whose identity key is pinned: it cannot produce the certificate |
 | Let a **new identity take an account over** with a claim code its owner issued (`reclaim`) | Do it quietly, or read what the old identity could: the same reset, the same event, and old history stays sealed |
+| Hold a person's **recovery authority** and check a replacement of their identity against it | Open what is sealed in it, or approve a replacement itself: only the recovery words can sign one |
 
 ## Identity vault, authenticator and pairing
 
@@ -172,6 +174,79 @@ username or account id, after showing the account so the owner can be sure it is
 Outstanding codes can be listed (`AccountClaimService.ListPending`: who, issued, expiry — never the code)
 and withdrawn (`Cancel`), from the dashboard or with `reclaims` / `reclaim-cancel <user>` in the console.
 
+### Replacing the identity
+
+For a person whose paired device was stolen **while unlocked**. Every paired device holds the root secret,
+the recovery seed and the authenticator's secret, so the thief can prove all of that, but not the 24 words
+or the backup codes. The person types their old words (and a code, if the account has an authenticator) on
+a device of their own and gets a new root on the server, keeping the account's id, username, roles and
+authorship. The thief's devices and sessions are shut out. The client side is in
+[its identity doc](../../RaindropClient/docs/identity.md); the key and the signature are
+RaindropCrypto's ([Wire contracts](../../RaindropCrypto/docs/wire-contracts.md#recovery-authority-and-identity-replacement-signature)).
+Code: `E2ee/IdentityReplacement.cs`, `E2ee/AccountGate.cs`, `DeviceAuthService.ReplaceIdentityAsync` and
+`AccountSecurityService`. Advertised as `identity.replacement.v1`.
+
+- **The recovery authority** is an Ed25519 public key, the private half sealed so only the words open it
+  (opaque here, at most 256 bytes) and a lookup id (32 lower-case hex characters, unrelated to the vault's).
+  One per account (`raindrop_recovery_authorities`). `PutRecoveryAuthority` needs a bound session and works
+  **once**: a thief's device has a bound session too, so afterwards only a rotation, a replacement or a
+  claim code changes it (`authority_exists`, also when the lookup id is taken; `invalid_authority` for one not of that shape).
+  `GetRecoveryAuthorityStatus` (bound) says whether there is one. `GetRecoveryAuthority(lookup_id)` is
+  **anonymous**, throttled like `GetSealedRoot`, and what a device holding only the words calls: it returns
+  the account id and the authority, or `authority_not_found`.
+  `RotateRecoveryAuthority` (bound) puts the authority for new words in the current one's place, so the old
+  words cannot replace the identity any more. It takes the same proof as a replacement: the current words'
+  signature over `RecoveryAuthority.RotationBytes` (`invalid_rotation` when there is no authority or the
+  signature is not its), then an authenticator code on the same terms (30-day displaced rule, same lockout).
+  `invalid_authority` for a next one not of that shape, `authority_exists` when its lookup id is taken. The
+  swap is `TryRotateAuthorityAsync`, which only replaces the authority whose key signed.
+- **The replacement** is `CompleteAuth` with `identity_replacement` (not together with `claim_code`): the
+  new device certifies itself with the **new** identity key for the account's id, and the authority's
+  signature covers the server's key, the account, the nonce, the certificate and the next authority
+  ([format](../../RaindropCrypto/docs/wire-contracts.md#recovery-authority-and-identity-replacement-signature)).
+  The `next` authority is sealed for the person's new words. A bad signature, no authority, the same
+  identity key as the current one, a device already on the account and an account that is neither active nor
+  left with its data preserved are all the same `invalid_replacement`, so a caller learns nothing.
+- **Once the swap commits, the caller cannot undo it.** The swap runs with no cancellation token, and
+  everything after it (ending sessions, per-device clean-up, the `identity_reset` event, opening the new
+  session) ignores the caller's token too, so hanging up cannot leave the old identity signed in. All the
+  account's sessions end before the first clean-up step, a failing listener is reported and stepped over,
+  and a swap that throws ends all the account's sessions too, since it may have committed. Redeeming a
+  claim code works the same from the moment the code is spent.
+- **The code.** Only after the signature is good, so only somebody with the words gets to try one. When
+  the account has an authenticator, `authenticator_code` is needed (`authenticator_required`,
+  `invalid_authenticator_code`, `authenticator_locked`): the current authenticator or a backup code, or
+  those of one the account **displaced** in the last `E2eeOptions.DisplacedAuthenticatorLifetime` (30 days),
+  because a thief can change the authenticator. Enrolling or disabling one keeps what it replaces,
+  *including that there was none*, in `raindrop_displaced_authenticators`, and only the oldest five are kept
+  (`MaximumDisplaced`), so changing it over and over cannot push the owner's out. Where none was set in
+  those 30 days, the words alone suffice. The code is checked and **not spent** (the swap drops every
+  authenticator it could be from). Its TOTP step need not be later than the last one used: a stolen device
+  holds the secret and can spend every step by trying to add a device, so the owner's code must still count.
+  The nonce and the words' signature already make the request good only once. Wrong codes
+  are counted apart from those for adding a device, with the same limits, so a thief cannot lock the
+  owner out of replacing by failing at the other.
+- **The swap** is one transaction (`IIdentityReplacementStore.TrySwapAsync`): the new authority, but only
+  while the one that approved is still in place (of two replacements approved by one authority, one finds
+  it gone); the identity key, with `reset_at` and the reason; every old device revoked and the new one
+  added; and the vault, authenticator, recovery waits and displaced authenticators dropped. A lookup id
+  or device id already taken refuses it as `invalid_replacement`, changing nothing. The new identity is
+  then announced (`e2ee.identity.reset` with the reason `recovery_words`, then `e2ee.device.added`), the
+  old devices' sessions end, and their key packages and push targets go. The person writes a new vault
+  and authenticator afterwards.
+- **One change at a time.** `AccountGate` is a per-account lock (64 shared slots) around signing a device
+  in, replacing the identity and every write that guards the account (vault, authenticator, authority), and
+  those writes first check the session's device is still active. A request a thief's device sent just
+  before the swap therefore cannot land just after and put it, or its authenticator, back.
+- **Contacts** see the change as a changed key, which they decide on themselves. `ListDevices` and
+  the event carry when and why the key changed (`claimed` or `recovery_words`) as the server's word: a reason
+  to compare safety numbers, never proof.
+
+**Limits.** What the thief's device already holds stays readable. Until an account has an authority, a
+device holding it could set one first; the client sets one at once when it first reaches a server with
+the capability. The thief can leave the server or erase the account before being shut out; erasing does not take the authority. A claim code
+(`reclaim`) still resets everything, authority included, and is the way when the words are lost.
+
 **Pairing relay.** `IPairingRelay` (in memory). A device with no account anywhere calls `StartPairing`
 (**anonymous**, offer ≤ 1 KiB) and gets a pairing id for its pairing code plus a 256-bit take token. A
 paired device (bound session) calls `GetPairingOffer` and `ApprovePairing` (approval ≤ 512 KiB); the new
@@ -181,15 +256,25 @@ carried is opaque: the pairing code commits to the offer, the approval is sealed
 member who guessed a pairing id could at worst stop that pairing completing.
 
 **Rate limit.** `Security/RequestThrottle`: `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot`,
-`StartPairing`, `CheckUsername` and `GetUserStatus` share one limit of
+`GetRecoveryAuthority`, `StartPairing`, `CheckUsername` and `GetUserStatus` share one limit of
 `AnonymousRequestsPerMinute` (60) per remote address, a fixed one-minute window in memory; beyond it,
 `rate_limited` (`RESOURCE_EXHAUSTED`) with a `google.rpc.RetryInfo` giving the time left in the window. `TakePairingApproval` is polled and is not counted.
 Everybody behind one address shares the limit. An IPv6 caller is counted by its /64, and an IPv4-mapped
 IPv6 address as the IPv4 one (`Security/CallerAddress`, also used by the dashboard's sign-in limit).
 
-An erased account or one claimed by a new identity loses its devices, vault, authenticator and any recovery
-waits (`OnIdentityResetAsync`). Erasing keeps the public identity key: the account's id can come back only
-with that identity, so nobody else can take it over along with the roles and messages tied to it.
+An account claimed by a new identity loses its devices, vault, authenticator, recovery waits, recovery
+authority and displaced authenticators (`OnIdentityResetAsync`). An **erased** account loses its devices,
+vault, authenticator and recovery waits (`IDeviceListener.OnErasedAsync`, which by default is a reset) but
+keeps what is bound to its public identity key: the key itself, the recovery authority (a random public key,
+a sealed blob and a lookup id) and, for 30 days, its displaced authenticators. The account's id can come
+back only with that identity, so nobody else can take it over along with the roles and messages tied to it,
+and a thief who erases the account and registers the id again with the old identity key cannot take the
+owner's recovery words away: `PutRecoveryAuthority` still answers `authority_exists`, and the owner's words
+(with the code of the authenticator the erasure displaced, like one that is changed) replace the identity on
+the re-registered account. While the account is still erased, a replacement is `invalid_replacement` and
+`GetRecoveryAuthority` answers `authority_not_found`, as for any non-active account.
+`AccountSecurityService.OnErasedAsync` runs under `AccountGate`. Nothing else deletes these rows: a claim is
+the only path that drops the identity key, and the user row is never deleted, only turned into a tombstone.
 
 Not built: telling a person's connected devices that a pairing is waiting (they open it from settings and
 type or scan the code), and device names on the server — names are meant to live in the vault, where only
@@ -204,11 +289,15 @@ message) is protobuf `bytes`; the server stores and relays them as it receives t
 
 | RPC | Needs | Purpose |
 |---|---|---|
-| `RegisterDevice` | bound | `{certificate}` of the session's own device; a no-op that answers `device_exists` for a revoked one. Adds nothing. |
-| `ListDevices` | session | `{user_ids}` (≤ 500) returns each user's `identity_key` and active `devices` (`device_id`, `certificate`, `created_at`) |
+| `RegisterDevice` | bound | `{certificate}` of the session's own device; read-only: answers the device's summary when it is active with that certificate, `device_exists` for a revoked or unknown one, `identity_mismatch` when the account's identity key is not the certificate's (or the account has none). Never writes, so it cannot re-create an identity or a device. |
+| `ListDevices` | session | `{user_ids}` (≤ 500) returns each user's `identity_key`, active `devices` (`device_id`, `certificate`, `created_at`) and, when the key took another's place, `identity_reset_at` and `identity_reset_reason` |
 | `RevokeDevice` | bound, unless revoking this session's own device | `{device_id}` revokes it and ends its sessions |
 | `CreateSessionChallenge` | session | returns `{nonce, expires_at}`: 32 bytes, 2 minutes, single use |
 | `BindSession` | session | `{device_id, signature}`: Ed25519 by the device key over `"raindrop/session-binding/v1\n" ‖ nonce` |
+| `PutRecoveryAuthority` | bound | `{authority: {lookup_id, public_key, sealed_key}}`, once per account. See [Replacing the identity](#replacing-the-identity) |
+| `RotateRecoveryAuthority` | bound | `{next, signature, authenticator_code?}`: `next` takes the current authority's place, approved by the current words' signature and a code. See [Replacing the identity](#replacing-the-identity) |
+| `GetRecoveryAuthorityStatus` | bound | returns the account's authority `lookup_id`, absent when there is none |
+| `GetRecoveryAuthority` | anonymous | `{lookup_id}` returns `{user_id, authority}` |
 | `GetRecoveryStatus` | bound | the account's running recovery waits: `{device_id, requested_at, eligible_at}` each |
 | `CancelRecovery` | bound | cancels every running wait for good; returns `{cancelled}` |
 
@@ -240,6 +329,8 @@ generations sends 0, which is every group on a channel that was never reset.
 **Error codes:**
 - certificates and identity: `invalid_certificate`, `certificate_mismatch`, `identity_mismatch`
 - devices: `device_exists`, `too_many_devices` (10 per user), `device_not_found`
+- replacing the identity: `invalid_replacement`, `authenticator_required`, `invalid_authenticator_code`,
+  `authenticator_locked`, `authority_exists`, `invalid_authority`, `authority_not_found`
 - session binding: `device_required`, `no_challenge`, `invalid_signature`
 - lookups and payloads: `too_many_users`
 - delivery: `group_exists`, `group_not_found`, `epoch_conflict`, `wrong_group` (another channel's group,
@@ -260,7 +351,7 @@ Open-string types. The first three go to every connected member:
 |---|---|
 | `e2ee.device.added` | `DeviceEvent(UserId, DeviceId, Certificate)` |
 | `e2ee.device.revoked` | `DeviceEvent(UserId, DeviceId, Certificate)` |
-| `e2ee.identity.reset` | `IdentityResetEvent(UserId)` |
+| `e2ee.identity.reset` | `IdentityResetEvent(UserId, Reason)`: why the key changed, `claimed` or `recovery_words` |
 | `e2ee.recovery.changed` | `RecoveryChangedEvent(Recoveries)`: every running wait, to the account only |
 | `e2ee.handshake` | `HandshakeEvent(ChannelId, Epoch, Message)`: an accepted commit. Sent to the group's policy audience, not to everyone. |
 | `e2ee.welcome` | `WelcomeEvent(ChannelId, DeviceId)`, to the recipient only |
@@ -272,7 +363,9 @@ Open-string types. The first three go to every connected member:
 
 These tables, created like every other (see [Database modules](database-modules.md)):
 
-- `raindrop_user_identities(user_id PK, identity_key, updated_at)`
+- `raindrop_user_identities(user_id PK, identity_key, updated_at, reset_at, reset_reason)` — the last two say
+  when and why the key took another's place (null and 0 for a first one, and for any reset before
+  migration 0011)
 - `raindrop_devices(user_id, device_id, signature_key, certificate, created_at, revoked_at, PK(user_id, device_id))`.
   Revoked rows are kept, so a revoked device id cannot be registered again.
 - `raindrop_key_backups` still exists but is empty and unused: the per-server key backup is gone, and
@@ -281,6 +374,9 @@ These tables, created like every other (see [Database modules](database-modules.
 - `raindrop_authenticators(user_id PK, secret, backup_codes, last_step, created_at)` — `backup_codes` is the
   unused codes' hashes, comma-separated
 - `raindrop_pending_recoveries(user_id, device_id, signature_key, requested_at, eligible_at, cancelled_at, PK(user_id, device_id))`
+- `raindrop_recovery_authorities(user_id PK, lookup_id UNIQUE, public_key, sealed_key, created_at)`
+- `raindrop_displaced_authenticators(entry_id PK, user_id, secret NULL, backup_codes, last_step, created_at, displaced_at)` —
+  a null `secret` is "there was none"
 
 The delivery service adds these:
 

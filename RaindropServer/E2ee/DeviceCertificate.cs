@@ -115,9 +115,11 @@ public sealed record DeviceCertificate(
         public (System.Guid Id, string Text) Guid()
         {
             var text = Encoding.UTF8.GetString(Field());
-            return System.Guid.TryParse(text, out var id) && id != System.Guid.Empty
+            // Only the one spelling: clients pin people by this text, so the same account in capitals or
+            // braces would be somebody new to them.
+            return System.Guid.TryParse(text, out var id) && id != System.Guid.Empty && text == id.ToString("D")
                 ? (id, text)
-                : throw Malformed("Device certificate ids must be UUIDs.");
+                : throw Malformed("Device certificate ids must be lower-case UUIDs.");
         }
     }
 }

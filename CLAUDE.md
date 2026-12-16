@@ -68,6 +68,12 @@ They cover:
   `StartAsync(withIdentityKey: false)` for a server with no identity key
 - the MLS envelope parser and device certificates, against real fixtures from the Rust core
   (`RaindropServer.Tests/Fixtures/*.hex`)
+- replacing an identity with the recovery words (`IdentityReplacementTests.cs`): the swap and the lock-out
+  of the old devices, refusals that are all alike without the words, a replacement sent twice, the code
+  rules (the authenticator, wrong codes counted apart, displaced authenticators for thirty days and at most
+  five, none before), the authority set once, a swap that fails part way changing nothing, an erased account keeping its authority, a request
+  from a stolen device not landing after the swap, a claim dropping the authority, the store on every
+  test database, and a signature the Rust core made (`Fixtures/identity_replacement.hex`, and `Fixtures/authority_rotation.hex` for a rotation)
 - Ed25519 (RFC 8032 vectors) and the server identity key
 - the stores under real concurrency: racing commits for one epoch, racing key-package claims, history
   paging across plaintext and encrypted messages
@@ -372,11 +378,25 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
 - **Reclaiming an account** (`AccountClaimService`, console `reclaim <user>`): a one-time claim code,
   redeemed in `CompleteAuth` (`claim_code`), resets the old identity visibly and hands the account to
   a new one. See `docs/e2ee.md#reclaiming-an-account`.
+- **Replacing an identity** (capability `identity.replacement.v1`, `ServerIdentity.IdentityReplacementCapability`):
+  for a device stolen while unlocked. `CompleteAuth` with `identity_replacement` (`DeviceAuthService.ReplaceIdentityAsync`)
+  puts a new identity in the old one's place when the account's **recovery authority**
+  (`raindrop_recovery_authorities`, set by `PutRecoveryAuthority`, once; changed by `AccountSecurityService.RotateRecoveryAuthorityAsync`; `E2ee/IdentityReplacement.cs`) signed
+  it, plus an authenticator code when the account has one or had one in the last 30 days
+  (`raindrop_displaced_authenticators`, the oldest five kept, valid for a replacement only; wrong codes
+  are counted apart from adding a device). One transaction (`IIdentityReplacementStore.TrySwapAsync`,
+  migration 0011); `AccountGate` serialises sign-in, the swap and every write that guards the account.
+  `RotateRecoveryAuthority` (new words) needs the same proof (the current words' signature over
+  `RecoveryAuthority.RotationBytes`, then the code, same 30-day rule and lockout) and swaps the authority with
+  `TrySwapAsync`'s sibling `TryRotateAuthorityAsync`; `invalid_rotation` is its refusal.
+  Errors `invalid_replacement`, `invalid_rotation`, `authority_exists`, `invalid_authority`, `authority_not_found`.
+  See `docs/e2ee.md#replacing-the-identity`.
 - **Gone:** the per-server key backup (`IKeyBackupStore`; `raindrop_key_backups` stays, empty), device
   linking (`IDeviceLinkRelay`; pairing replaced it) and `ResetIdentity`. A claim code still resets an
-  identity, and publishes `e2ee.identity.reset`.
+  identity, and publishes `e2ee.identity.reset` (with its `reason`: `claimed`, or `recovery_words` for a replacement).
 - **Erased accounts keep their identity key.** `ErasedMemberCleanup`, an `IErasureListener`, revokes the
-  devices and drops the vault, authenticator and waits but keeps the public key, and `CompleteAuth`
+  devices and drops the vault, authenticator and waits but keeps the public key, the recovery authority
+  and the displaced authenticators (`IDeviceListener.OnErasedAsync`; a claim still drops all), and `CompleteAuth`
   refuses (`invalid_credentials`) another identity's certificate for an erased id before writing
   anything, so nobody can take over an id along with its authorship.
 - **Delivery service** (`MlsDeliveryService`): one MLS group per channel at a time, named by its
@@ -457,7 +477,7 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
 - Seams: `IDeviceStore` (a driver factory with a refusing default), `IPairingRelay`,
   `IDeviceListener`, `ISessionStore.BindDevice`/`RemoveAllForDevice` (refusing defaults), `E2eeOptions`;
   `IE2eeMembershipPolicy`, `IMlsGroupStore`/`IKeyPackageStore`/`IWelcomeStore`; registered by
-  `AddRaindropE2ee`, called from `AddRaindropServer`. Capabilities `e2ee.devices.v1`, `e2ee.delivery.v1`;
+  `AddRaindropE2ee`, called from `AddRaindropServer`. Capabilities `e2ee.devices.v1`, `e2ee.delivery.v1`, `identity.replacement.v1`;
   `attachments.v1` while attachments are enabled.
 
 ### Users
@@ -1019,7 +1039,8 @@ tables, so existing databases gain them without an `ALTER`. The first real migra
 `raindrop_member_blocks` plus `direct_a` and `direct_b` columns on `raindrop_channels` (0007),
 `raindrop_member_profiles` (0008), `disappear_after_seconds` on `raindrop_channels` plus `expires_at` on
 `raindrop_encrypted_messages` and `raindrop_message_updates` (0009), and status columns on
-`raindrop_message_reports` (0010).
+`raindrop_message_reports` (0010), and `raindrop_recovery_authorities`, `raindrop_displaced_authenticators`
+plus `reset_at` and `reset_reason` on `raindrop_user_identities` (0011).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
@@ -1029,7 +1050,7 @@ numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migra
 NULL and empties `raindrop_key_backups`, whose column and table stay because the baseline would recreate
 them; **not reversible**, so going back to an older build needs a database backup), `0004_message_updates`,
 `0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`,
-`0009_disappearing_messages` and `0010_report_status` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0009_disappearing_messages`, `0010_report_status` and `0011_identity_replacement` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded

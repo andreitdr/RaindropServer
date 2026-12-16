@@ -84,13 +84,14 @@ public sealed class AuthClock : TimeProvider
     public override DateTimeOffset GetUtcNow() => new(Now, TimeSpan.Zero);
 }
 
-public class DeviceAuthTests
+public partial class DeviceAuthTests
 {
     private static readonly byte[] ServerKey = [0x04, .. Enumerable.Repeat((byte)7, 64)];
 
     private sealed record Setup(
         DeviceAuthService Auth, DeviceService Devices, IUserStore Users, InMemorySessionStore Sessions,
-        AccountSecurityService Security, AuthClock Clock, RecordingPublisher Events, AccountClaimService Claims)
+        AccountSecurityService Security, AuthClock Clock, RecordingPublisher Events, AccountClaimService Claims,
+        IIdentityReplacementStore Replacements)
     {
         public UserSession Live(SessionResponse session) =>
             Sessions.TryValidate(session.Token, out var live) ? live : throw new InvalidOperationException("no session");
@@ -134,7 +135,9 @@ public class DeviceAuthTests
             Refuse(request) is { } code ? throw ApiException.Forbidden(code, "Not now.") : Task.CompletedTask;
     }
 
-    private static async Task<Setup> CreateAsync(TimeSpan? recoveryWait = null, IAdmissionPolicy? admission = null)
+    private static async Task<Setup> CreateAsync(
+        TimeSpan? recoveryWait = null, IAdmissionPolicy? admission = null, IDeviceListener? listener = null,
+        Func<IIdentityReplacementStore, IIdentityReplacementStore>? wrapReplacements = null)
     {
         var (driver, options) = await TestDatabases.OpenAsync("sqlite");
         var users = driver.CreateUserStore(options);
@@ -146,20 +149,22 @@ public class DeviceAuthTests
         var events = new RecordingPublisher();
         var deviceStore = driver.CreateDeviceStore(options);
 
+        var replacements = driver.CreateIdentityReplacementStore(options);
+        var gate = new AccountGate();
         var clock = new AuthClock();
+        var identity = new ServerIdentity(ServerIdentity.CurrentProtocolVersion, null, ServerKey);
         var security = new AccountSecurityService(
             driver.CreateIdentityVaultStore(options), driver.CreateAuthenticatorStore(options),
-            driver.CreateRecoveryStore(options), users, new InMemoryPairingRelay(e2ee, clock), events, e2ee, clock);
+            driver.CreateRecoveryStore(options), replacements, deviceStore, gate, users, new InMemoryPairingRelay(e2ee, clock), events, identity, e2ee, clock);
         var devices = new DeviceService(
-            deviceStore, users, sessions, events, e2ee, deviceListeners: [security]);
+            deviceStore, users, sessions, events, e2ee, deviceListeners: listener is null ? [security] : [security, listener]);
         var accounts = new UserService(users, sessions, userOptions, events,
             admission: admission is null ? null : [admission]);
-        var identity = new ServerIdentity(ServerIdentity.CurrentProtocolVersion, null, ServerKey);
         var claims = new AccountClaimService(users, e2ee, clock);
 
         return new Setup(
-            new DeviceAuthService(users, deviceStore, accounts, devices, security, claims, identity, e2ee, clock),
-            devices, users, sessions, security, clock, events, claims);
+            new DeviceAuthService(users, deviceStore, accounts, devices, security, claims, wrapReplacements?.Invoke(replacements) ?? replacements, gate, identity, e2ee, clock),
+            devices, users, sessions, security, clock, events, claims, replacements);
     }
 
     private static string Name() => $"u{Guid.NewGuid():N}"[..20];
@@ -663,6 +668,48 @@ public class DeviceAuthTests
         // The new identity's other devices join by its certificate, as any identity's do.
         await setup.SignInAsync(reborn.Owner.NewDevice());
     }
+
+    [Fact]
+    public async Task RegisterDevice_in_the_gap_of_a_claim_cannot_bring_the_old_identity_back()
+    {
+        // A thief's request that already holds its session calls RegisterDevice between the old identity's
+        // deletion and the new one's registration; it must write nothing, so the claim still succeeds.
+        var calls = new List<string>();
+        UserSession? held = null;
+        TestDevice? stolen = null;
+        var setup = await CreateAsync(listener: new CallbackDeviceListener(async (_, _) =>
+        {
+            try
+            {
+                await _devicesForGap!.RegisterDeviceAsync(held!, new RegisterDeviceRequest(stolen!.Certificate), default);
+                calls.Add("ok");
+            }
+            catch (ApiException e)
+            {
+                calls.Add(e.Code);
+            }
+        }));
+        _devicesForGap = setup.Devices;
+        var person = new TestIdentity();
+        var name = Name();
+        await setup.SignInAsync(person.NewDevice(), name);
+        setup.Clock.Now += TimeSpan.FromMinutes(1);
+        stolen = person.NewDevice();
+        held = setup.Live(await setup.SignInAsync(stolen));
+        var claim = await setup.Claims.IssueAsync(name, default);
+
+        var reborn = new TestIdentity(person.UserId).NewDevice();
+        var session = setup.Live(await setup.SignInAsync(reborn, claim: claim.Code));
+
+        Assert.NotEmpty(calls);
+        Assert.DoesNotContain("ok", calls);
+        Assert.Equal(reborn.DeviceId, session.DeviceId);
+        Assert.Equal("identity_mismatch", await RefusalAsync(() => setup.SignInAsync(person.NewDevice())));
+        var listed = await setup.Devices.ListDevicesAsync(session, new ListDevicesRequest([person.UserId]), default);
+        Assert.Equal(reborn.DeviceId, Assert.Single(Assert.Single(listed.Users).Devices).DeviceId);
+    }
+
+    private DeviceService? _devicesForGap;
 
     [Fact]
     public async Task A_claim_code_works_once_for_its_account_and_lapses()

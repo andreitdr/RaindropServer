@@ -155,8 +155,26 @@ public sealed class UserService
 
         await AdmitAsync(user.UserId, AdmissionKind.Returning, null, cancellationToken);
 
+        // Only while the row is still as it was read: a removal, erasure or another rejoin in between
+        // is not written over, and the sign-in is refused as it would be had it come after.
+        if (!await _store.TryTransitionAsync(
+                user.UserId, user.Status, UserStatus.Active, null, null, cancellationToken))
+            throw await SignInRefusedAsync(user.UserId, cancellationToken);
+
+        // A ban that landed after the check above leaves an already-removed row as it is, so ask again
+        // and, if the door is now shut, put the row back.
+        try
+        {
+            await AdmitAsync(user.UserId, AdmissionKind.Returning, null, cancellationToken);
+        }
+        catch
+        {
+            await _store.TryTransitionAsync(
+                user.UserId, UserStatus.Active, user.Status, user.LeftAtUtc, user.DataExpiresAtUtc, CancellationToken.None);
+            throw;
+        }
+
         var rejoined = user with { Status = UserStatus.Active, LeftAtUtc = null, DataExpiresAtUtc = null };
-        await _store.UpdateAsync(rejoined, cancellationToken);
         await _events.PublishAsync(ServerEventTypes.MemberJoined, new MemberEvent(rejoined.UserId, rejoined.Username));
         return rejoined;
     }
@@ -171,14 +189,28 @@ public sealed class UserService
     /// <summary>Opens a session that is bound to <paramref name="deviceId"/> from the start.</summary>
     public async Task<SessionResponse> OpenDeviceSessionAsync(UserRecord user, Guid deviceId, CancellationToken cancellationToken)
     {
-        var loggedIn = user with { LastLoginAtUtc = UtcNow };
-        await _store.UpdateAsync(loggedIn, cancellationToken);
+        // Only the login time is written, and only while the account is still active: the row read at the
+        // start of signing in may be stale by now (removed, left or erased), and writing it back whole
+        // would bring the member back.
+        var loginAt = UtcNow;
+        if (!await _store.TryRecordLoginAsync(user.UserId, loginAt, cancellationToken))
+            throw await SignInRefusedAsync(user.UserId, cancellationToken);
+
+        var loggedIn = user with { LastLoginAtUtc = loginAt };
 
         var session = _sessions.Create(loggedIn.UserId, loggedIn.Username!);
         if (!_sessions.BindDevice(session.Token, deviceId))
         {
             _sessions.Remove(session.Token);
             throw ApiException.Unauthorized("invalid_session", "The session could not be opened. Try again.");
+        }
+
+        // What is left of the race: a removal between the write above and the session existing. One that
+        // runs after the session exists ends it itself (ModerationService), so look once more.
+        if (await _store.FindByIdAsync(loggedIn.UserId, CancellationToken.None) is not { Status: UserStatus.Active })
+        {
+            _sessions.Remove(session.Token);
+            throw await SignInRefusedAsync(loggedIn.UserId, CancellationToken.None);
         }
 
         await AnnounceSessionsChangedAsync(loggedIn.UserId, cancellationToken);
@@ -283,6 +315,19 @@ public sealed class UserService
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The refusal for a sign-in that found the account no longer in the state it was read in: what a
+    /// sign-in made now would answer, the admission policies' own refusal (banned, and so on) first.
+    /// </summary>
+    private async Task<ApiException> SignInRefusedAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var current = await _store.FindByIdAsync(userId, cancellationToken);
+        if (current is { Status: UserStatus.LeftDataPreserved or UserStatus.Removed or UserStatus.Active })
+            await AdmitAsync(userId, AdmissionKind.Returning, null, cancellationToken);
+
+        return ApiException.Unauthorized("invalid_credentials", "This device could not be signed in to that account.");
+    }
 
     /// <summary>Asks every <see cref="IAdmissionPolicy"/>; any of them may refuse by throwing.</summary>
     private async Task AdmitAsync(Guid userId, AdmissionKind kind, string? inviteCode, CancellationToken cancellationToken)

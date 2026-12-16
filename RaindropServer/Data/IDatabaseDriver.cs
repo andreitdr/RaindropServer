@@ -82,6 +82,13 @@ public interface IDatabaseDriver
         throw new NotSupportedException($"The '{Name}' database driver does not support recovery waits.");
 
     /// <summary>
+    /// Creates the persistence behind replacing an identity with the recovery words. Same default as
+    /// <see cref="CreateDeviceStore"/>.
+    /// </summary>
+    IIdentityReplacementStore CreateIdentityReplacementStore(DatabaseOptions options) =>
+        throw new NotSupportedException($"The '{Name}' database driver does not support replacing an identity.");
+
+    /// <summary>
     /// Creates the MLS delivery service's persistence for groups and their commit logs. Same default
     /// as <see cref="CreateDeviceStore"/>.
     /// </summary>

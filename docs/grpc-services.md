@@ -41,7 +41,7 @@ marked anonymous.
 | `ChannelService` (`channels.proto`) | `ListChannels`, `GetChannel`, `CreateChannel`, `RenameChannel`, `DeleteChannel`, `SetChannelTopic`, `ArrangeChannels`, `CreateCategory`, `RenameCategory`, `DeleteCategory`, `OpenDirect`, `BlockMember`, `UnblockMember`, `ListBlocked`, `SetDisappearingMessages` | [Channels](channels.md#channel-api) |
 | `TextChannelService` (`text.proto`) | `SendMessage`, `SendEncryptedMessage`, `GetHistory`, `DeleteMessage`, `ReportMessage`, `PinMessage`, `UnpinMessage`, `ListPins`, `ListReports`, `ResolveReport` | [Messages](messages.md#message-api) |
 | `VoiceService` (`voice.proto`) | `GetVoiceStatus`, `JoinVoice`, `LeaveVoice`, `SetVoiceSelfState`, `MuteVoiceMember` | [Voice](voice.md#voice-api) |
-| `DeviceService` (`devices.proto`) | `RegisterDevice`, `ListDevices`, `RevokeDevice`, `CreateSessionChallenge`, `BindSession`, the vault, authenticator, recovery and pairing calls (`GetSealedRoot`, `StartPairing` and `TakePairingApproval` are anonymous) | [E2EE](e2ee.md#api) |
+| `DeviceService` (`devices.proto`) | `RegisterDevice`, `ListDevices`, `RevokeDevice`, `CreateSessionChallenge`, `BindSession`, the vault, recovery authority, authenticator, recovery and pairing calls (`GetSealedRoot`, `GetRecoveryAuthority`, `StartPairing` and `TakePairingApproval` are anonymous) | [E2EE](e2ee.md#api) |
 | `DeliveryService` (`delivery.proto`) | `CreateGroup`, `GetGroupState`, `SubmitCommit`, `PutGroupInfo`, `SyncGroup`, `GetGroupRoster`, `UploadKeyPackages`, `ClaimKeyPackages`, `GetKeyPackageCount`, `ListWelcomes`, `AckWelcomes`, `GetGroupGeneration`, `ResetGroup`, `ListGroupResets`, `BanFromGroup`, `UnbanFromGroup`, `ListGroupBans` | [E2EE](e2ee.md#api) |
 | `AttachmentService` (`attachments.proto`) | `GetAttachmentPolicy`, `CreateUpload`, `Upload` *(client stream)*, `GetUploadStatus`, `CompleteUpload`, `CancelUpload`, `Download` *(server stream)* | [Attachments](attachments.md#attachment-api) |
 | `NotificationService` (`notifications.proto`) | `GetNotificationState`, `MarkChannelRead`, `MarkServerRead`, `SetMute`, `RegisterPushTarget`, `UnregisterPushTarget` | [Notifications](notifications.md#notification-api) |
@@ -62,9 +62,10 @@ shape (unary, client, server and duplex streaming):
     (see [Rate limits](#rate-limits)).
 - A method marked `[AllowAnonymous]` skips this step. The interceptor reads the attribute from the
   endpoint metadata ASP.NET Core attaches to each gRPC method, so the marker sits on the override
-  itself. Nine RPCs carry it: the handshake, `GetUserStatus` and `CheckUsername`,
-  `BeginAuth`/`CompleteAuth`/`RequestRecovery` (signing in with a device key), and `GetSealedRoot`, `StartPairing` and
-  `TakePairingApproval` (recovering or pairing a device that has no account yet).
+  itself. Ten RPCs carry it: the handshake, `GetUserStatus` and `CheckUsername`,
+  `BeginAuth`/`CompleteAuth`/`RequestRecovery` (signing in with a device key), and `GetSealedRoot`,
+  `GetRecoveryAuthority`, `StartPairing` and `TakePairingApproval` (recovering, replacing the identity of or
+  pairing a device that has no account yet).
 
 ## Errors
 
@@ -127,7 +128,7 @@ Two limits apply, both answering `rate_limited` (`RESOURCE_EXHAUSTED`) with a `R
 
   The message is "You are doing that too often. Wait N second(s) and try again."
 - **Anonymous calls, per address.** `RequestThrottle` allows 60 a minute per remote address across
-  `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot`, `StartPairing`,
+  `BeginAuth`, `CompleteAuth`, `RequestRecovery`, `GetSealedRoot`, `GetRecoveryAuthority`, `StartPairing`,
   `CheckUsername` and `GetUserStatus`. `GetServerInfo` (the handshake) is not counted, nor is
   the polled `TakePairingApproval`. An IPv6 caller is counted by its /64 and an IPv4-mapped address as
   IPv4 (`Security/CallerAddress`).

@@ -18,9 +18,11 @@ public sealed record AuthChallengeResponse(byte[] Nonce, DateTime ExpiresAtUtc);
 /// <param name="Username">The username to claim; needed when the UUID has no account yet.</param>
 /// <param name="AuthenticatorCode">An authenticator or backup code; needed when the device is new to an account that has an authenticator.</param>
 /// <param name="ClaimCode">A claim code from the server's owner (<see cref="AccountClaimService"/>): the device's new identity takes the account over.</param>
+/// <param name="IdentityReplacement">The recovery words' approval for the device's new identity to take the old one's place.</param>
 public sealed record CompleteAuthRequest(
     Guid UserId, Guid DeviceId, byte[] Nonce, byte[] Signature, byte[]? Certificate, string? Username,
-    string? AuthenticatorCode = null, string? ClaimCode = null, string? InviteCode = null);
+    string? AuthenticatorCode = null, string? ClaimCode = null, string? InviteCode = null,
+    IdentityReplacementProof? IdentityReplacement = null);
 
 /// <param name="UserId">The account the device wants to join.</param>
 /// <param name="DeviceId">The device asking.</param>
@@ -72,6 +74,8 @@ public sealed class DeviceAuthService
     private readonly DeviceService _deviceService;
     private readonly AccountSecurityService _security;
     private readonly AccountClaimService _claims;
+    private readonly IIdentityReplacementStore _replacements;
+    private readonly AccountGate _gate;
     private readonly ServerIdentity _identity;
     private readonly E2eeOptions _options;
     private readonly TimeProvider _time;
@@ -86,11 +90,15 @@ public sealed class DeviceAuthService
         DeviceService deviceService,
         AccountSecurityService security,
         AccountClaimService claims,
+        IIdentityReplacementStore replacements,
+        AccountGate gate,
         ServerIdentity identity,
         E2eeOptions options,
         TimeProvider? time = null)
     {
         _claims = claims;
+        _replacements = replacements;
+        _gate = gate;
         _users = users;
         _devices = devices;
         _accounts = accounts;
@@ -148,14 +156,23 @@ public sealed class DeviceAuthService
     /// Opens a session for a device that signed its challenge. The challenge is used up whether or not
     /// the signature is good.
     /// </summary>
-    public async Task<SessionResponse> CompleteAsync(CompleteAuthRequest request, CancellationToken cancellationToken)
+    public Task<SessionResponse> CompleteAsync(CompleteAuthRequest request, CancellationToken cancellationToken) =>
+        _gate.RunAsync(request.UserId, () => CompleteInGateAsync(request, cancellationToken), cancellationToken);
+
+    private async Task<SessionResponse> CompleteInGateAsync(CompleteAuthRequest request, CancellationToken cancellationToken)
     {
+        if (request is { ClaimCode: not null, IdentityReplacement: not null })
+            throw ApiException.BadRequest("invalid_replacement",
+                "An account is either claimed with the owner's code or has its identity replaced, not both.");
+
         var proof = await ProveAsync(
             request.UserId, request.DeviceId, request.Nonce, request.Signature, request.Certificate, cancellationToken);
         var user = proof.User;
 
         if (request.ClaimCode is not null)
             return await ReclaimAsync(request, proof, cancellationToken);
+        if (request.IdentityReplacement is { } replacement)
+            return await ReplaceIdentityAsync(request, replacement, proof, cancellationToken);
 
         // From here on the caller holds the device key. What is left is whether that device is the
         // account owner's, which the certificate's signer answers.
@@ -233,11 +250,78 @@ public sealed class DeviceAuthService
                 "server's owner for a new one.");
         }
 
-        await _deviceService.ResetIdentityForClaimAsync(user.UserId, cancellationToken);
-        await _deviceService.RegisterCertificateAsync(user.UserId, request.Certificate, cancellationToken);
-        user = await _accounts.RejoinForDeviceAsync(user, cancellationToken);
-        return await _accounts.OpenDeviceSessionAsync(user, request.DeviceId, cancellationToken);
+        // The code is spent: from here the reset has to finish whether or not the caller stays
+        // connected, or the old identity's sessions could outlive a hang-up. They end first.
+        _deviceService.EndAllSessions(user.UserId);
+        var finish = CancellationToken.None;
+        await _deviceService.ResetIdentityForClaimAsync(user.UserId, finish);
+        await _deviceService.RegisterCertificateAsync(
+            user.UserId, request.Certificate, finish, IdentityResetReason.Claimed);
+        user = await _accounts.RejoinForDeviceAsync(user, finish);
+        return await _accounts.OpenDeviceSessionAsync(user, request.DeviceId, finish);
     }
+
+    /// <summary>
+    /// A person's new identity takes the old one's place, approved by their recovery words and, when the
+    /// account has an authenticator, a code from it. The account keeps its id, username, roles and
+    /// authorship. The signature is checked before the code, so only somebody with the words gets to try
+    /// one, and every refusal before that point is the same.
+    /// </summary>
+    private async Task<SessionResponse> ReplaceIdentityAsync(
+        CompleteAuthRequest request, IdentityReplacementProof replacement, Proof proof, CancellationToken cancellationToken)
+    {
+        if (proof.User is not { Status: UserStatus.Active or UserStatus.LeftDataPreserved } user
+            || proof.Registered
+            || !replacement.Next.IsWellFormed
+            || await _devices.FindIdentityAsync(user.UserId, cancellationToken) is not { } identity
+            || CryptographicOperations.FixedTimeEquals(identity.IdentityKey, proof.Presented!.UserIdentityKey)
+            || await _replacements.FindAuthorityAsync(user.UserId, cancellationToken) is not { } current
+            || !Ed25519Signatures.Verify(current.Authority.PublicKey,
+                replacement.Next.ReplacementBytes(RequireIdentityKey(), user.UserId, request.Nonce, request.Certificate!),
+                replacement.Signature))
+        {
+            throw ReplacementRefused();
+        }
+
+        // Everything that could refuse comes before the swap: after it, the old identity is gone.
+        if (user.Status != UserStatus.Active)
+            await _accounts.CheckReturningAsync(user.UserId, cancellationToken);
+        await _security.RequireCodeForReplacementAsync(user.UserId, request.AuthenticatorCode, cancellationToken);
+
+        var now = UtcNow;
+        var replaced = await _devices.ListDevicesAsync([user.UserId], includeRevoked: false, cancellationToken);
+        var device = new DeviceRecord(
+            user.UserId, request.DeviceId, proof.SignatureKey, request.Certificate!, now, RevokedAtUtc: null);
+
+        // The commit and everything after it ignore the caller's token: a cancelled or lost answer
+        // must not leave a committed swap with the old identity's sessions still open.
+        bool swapped;
+        try
+        {
+            swapped = await _replacements.TrySwapAsync(
+                new IdentitySwap(
+                    new UserIdentityRecord(user.UserId, proof.Presented.UserIdentityKey, now, now, IdentityResetReason.RecoveryWords),
+                    device, current.Authority.PublicKey, new RecoveryAuthorityRecord(user.UserId, replacement.Next, now)),
+                CancellationToken.None);
+        }
+        catch
+        {
+            // The commit may have landed before the failure: end every session, then report it.
+            _deviceService.EndAllSessions(user.UserId);
+            throw;
+        }
+
+        if (!swapped)
+            throw ReplacementRefused();
+
+        await _deviceService.AfterReplacedAsync(replaced, device);
+        user = await _accounts.RejoinForDeviceAsync(user, CancellationToken.None);
+        return await _accounts.OpenDeviceSessionAsync(user, request.DeviceId, CancellationToken.None);
+    }
+
+    private static ApiException ReplacementRefused() =>
+        ApiException.Unauthorized("invalid_replacement",
+            "The identity could not be replaced. Check that the recovery words are the ones for this account.");
 
     /// <summary>What a signed challenge established about its caller.</summary>
     /// <param name="User">The account, if there is one.</param>

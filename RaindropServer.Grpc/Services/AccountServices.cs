@@ -88,7 +88,10 @@ public sealed class UserGrpcService : Proto.UserService.UserServiceBase
                 request.HasUsername ? request.Username : null,
                 request.HasAuthenticatorCode ? request.AuthenticatorCode : null,
                 request.HasClaimCode ? request.ClaimCode : null,
-                request.HasInviteCode ? request.InviteCode : null),
+                request.HasInviteCode ? request.InviteCode : null,
+                request.IdentityReplacement is { } replacement
+                    ? new IdentityReplacementProof(replacement.Signature.ToByteArray(), replacement.Next.ToCore())
+                    : null),
             context.CancellationToken);
 
         return new Proto.CompleteAuthResponse { Session = session.ToProto() };

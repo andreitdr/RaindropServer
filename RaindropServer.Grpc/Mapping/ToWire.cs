@@ -280,9 +280,30 @@ internal static class ToWire
 
         if (user.IdentityKey is { } key)
             wire.IdentityKey = Bytes(key);
+        if (user.ResetAtUtc is { } reset)
+        {
+            wire.IdentityResetAt = Time(reset);
+            wire.IdentityResetReason = user.ResetReason.ToProto();
+        }
 
         return wire;
     }
+
+    public static Proto.IdentityResetReason ToProto(this IdentityResetReason reason) => reason switch
+    {
+        IdentityResetReason.Claimed => Proto.IdentityResetReason.Claimed,
+        IdentityResetReason.RecoveryWords => Proto.IdentityResetReason.RecoveryWords,
+        _ => Proto.IdentityResetReason.Unspecified
+    };
+
+    public static Proto.RecoveryAuthority ToProto(this RecoveryAuthority authority) => new()
+    {
+        LookupId = authority.LookupId, PublicKey = Bytes(authority.PublicKey), SealedKey = Bytes(authority.SealedKey)
+    };
+
+    /// <summary>An absent message reads as an empty authority, which the services refuse as malformed.</summary>
+    public static RecoveryAuthority ToCore(this Proto.RecoveryAuthority? authority) => new(
+        authority?.LookupId ?? "", authority?.PublicKey.ToByteArray() ?? [], authority?.SealedKey.ToByteArray() ?? []);
 
     public static Proto.GroupState ToProto(this GroupStateResponse state)
     {

@@ -74,7 +74,7 @@ same formats is [E2EE](e2ee.md).
   client drives each channel's MLS group through the delivery service, so text messages and call media
   are encrypted for real today — see [E2EE](e2ee.md) and
   [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption).
-  A server advertises `e2ee.devices.v1`, `e2ee.delivery.v1` and `e2ee.voice.v1` so a client can tell
+  A server advertises `e2ee.devices.v1`, `e2ee.delivery.v1`, `e2ee.voice.v1` and `identity.replacement.v1` so a client can tell
   what it supports.
 - **What's not implemented yet:** message editing, reactions, threads, direct messages,
   invites/bans, per-channel permission overrides, and event replay/resume (a reconnecting client re-reads instead). The full list, with

@@ -89,7 +89,7 @@ which is how a plugin adds its own. `ProtobufEventEncoder` maps each built-in na
 | `voice_state` (`voice.state`) | `VoiceParticipant`: somebody joined a call, or their state in it changed; merge on `(channel_id, user_id)` | members who can see the channel, and the member themselves |
 | `voice_left` (`voice.left`) | `VoiceLeftEvent`; `reason` is an open string, see [Voice](voice.md#voice-api) | members who can see the channel, and the member themselves |
 | `device_added` / `device_revoked` (`e2ee.device.added` / `.revoked`) | `DeviceEvent`. See [E2EE](e2ee.md#events) | everyone |
-| `identity_reset` (`e2ee.identity.reset`) | `IdentityResetEvent`: that member's safety number changed | everyone |
+| `identity_reset` (`e2ee.identity.reset`) | `IdentityResetEvent`: that member's safety number changed, and why (`reason`: `claimed` by the server's owner, or `recovery_words` when the person replaced it themselves) | everyone |
 | `handshake` (`e2ee.handshake`) | `HandshakeEvent`: an accepted MLS commit, see [E2EE](e2ee.md#the-delivery-service) | members allowed in the channel's group |
 | `welcome` (`e2ee.welcome`) | `WelcomeEvent`: a Welcome waits in `DeliveryService.ListWelcomes` | the recipient |
 | `group_reconcile` (`e2ee.group.reconcile`) | `GroupReconcileEvent`: compare the group with its roster | members allowed in the channel's group |

@@ -39,21 +39,32 @@ public sealed class InMemorySessionStore : ISessionStore
     {
         session = null!;
 
-        if (string.IsNullOrEmpty(token) || !_sessions.TryGetValue(token, out var found))
+        if (string.IsNullOrEmpty(token))
             return false;
 
-        var now = _time.GetUtcNow().UtcDateTime;
-
-        if (found.ExpiresAtUtc <= now)
+        // Compare-and-swap: the renewed session replaces the one we read only if nothing changed it
+        // meanwhile, so a removal between the read and the write is never undone.
+        while (_sessions.TryGetValue(token, out var found))
         {
-            _sessions.TryRemove(token, out _);
-            return false;
+            var now = _time.GetUtcNow().UtcDateTime;
+
+            if (found.ExpiresAtUtc <= now)
+            {
+                if (_sessions.TryRemove(new KeyValuePair<string, UserSession>(token, found)))
+                    return false;
+                continue;
+            }
+
+            // Slide the idle timeout forward on every authenticated request.
+            var renewed = found with { ExpiresAtUtc = now + _options.SessionIdleTimeout };
+            if (_sessions.TryUpdate(token, renewed, found))
+            {
+                session = renewed;
+                return true;
+            }
         }
 
-        // Slide the idle timeout forward on every authenticated request.
-        session = found with { ExpiresAtUtc = now + _options.SessionIdleTimeout };
-        _sessions[token] = session;
-        return true;
+        return false;
     }
 
     public bool IsActive(string token) =>
@@ -97,10 +108,14 @@ public sealed class InMemorySessionStore : ISessionStore
 
     public void RenameUser(Guid userId, string username)
     {
-        foreach (var (token, session) in _sessions)
+        foreach (var token in _sessions.Keys)
         {
-            if (session.UserId == userId)
-                _sessions.TryUpdate(token, session with { Username = username }, session);
+            // Retry while another write (a validation's slide, say) gets in first, so the rename is not lost.
+            while (_sessions.TryGetValue(token, out var session) && session.UserId == userId)
+            {
+                if (_sessions.TryUpdate(token, session with { Username = username }, session))
+                    break;
+            }
         }
     }
 

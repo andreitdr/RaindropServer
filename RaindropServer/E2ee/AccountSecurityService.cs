@@ -59,13 +59,18 @@ public sealed class AccountSecurityService : IDeviceListener
     private const int MinimumSecretBytes = 20;
     private const int MaximumSecretBytes = 64;
     private const int MaximumBackupCodes = 10;
+    private const int MaximumDisplaced = 5;
 
     private readonly IIdentityVaultStore _vaults;
     private readonly IAuthenticatorStore _authenticators;
     private readonly IRecoveryStore _recoveries;
+    private readonly IIdentityReplacementStore _replacements;
+    private readonly IDeviceStore _devices;
+    private readonly AccountGate _gate;
     private readonly IUserStore _users;
     private readonly IPairingRelay _pairings;
     private readonly IEventPublisher _events;
+    private readonly ServerIdentity _identity;
     private readonly E2eeOptions _options;
     private readonly TimeProvider _time;
 
@@ -73,22 +78,34 @@ public sealed class AccountSecurityService : IDeviceListener
     // recovery words. In memory: a restart forgives, which costs an attacker a restart they cannot cause.
     private readonly ConcurrentDictionary<Guid, (int Failures, DateTime WindowStartedUtc)> _failures = new();
 
+    // The same for replacing the identity, counted apart: a stolen device can get codes wrong when adding a
+    // device, and must not be able to keep its owner locked out of replacing the identity by doing so.
+    private readonly ConcurrentDictionary<Guid, (int Failures, DateTime WindowStartedUtc)> _replacementFailures = new();
+
     public AccountSecurityService(
         IIdentityVaultStore vaults,
         IAuthenticatorStore authenticators,
         IRecoveryStore recoveries,
+        IIdentityReplacementStore replacements,
+        IDeviceStore devices,
+        AccountGate gate,
         IUserStore users,
         IPairingRelay pairings,
         IEventPublisher events,
+        ServerIdentity identity,
         E2eeOptions options,
         TimeProvider? time = null)
     {
         _vaults = vaults;
         _authenticators = authenticators;
         _recoveries = recoveries;
+        _replacements = replacements;
+        _devices = devices;
+        _gate = gate;
         _users = users;
         _pairings = pairings;
         _events = events;
+        _identity = identity;
         _options = options;
         _time = time ?? TimeProvider.System;
     }
@@ -111,7 +128,7 @@ public sealed class AccountSecurityService : IDeviceListener
             throw ApiException.BadRequest("invalid_vault", $"A vault is 1 to {_options.MaximumVaultBytes} bytes.");
 
         var record = new IdentityVaultRecord(session.UserId, request.LookupId!, request.SealedRoot, request.Vault, UtcNow);
-        if (!await _vaults.PutAsync(record, cancellationToken))
+        if (!await ChangeAsync(session, () => _vaults.PutAsync(record, cancellationToken), cancellationToken))
             throw ApiException.Conflict("invalid_vault", "That lookup id cannot be used. Make a new recovery key.");
 
         return record.UpdatedAtUtc;
@@ -170,10 +187,14 @@ public sealed class AccountSecurityService : IDeviceListener
                 "That code does not match. Check the authenticator app and this device's clock.");
 
         // The step just proven is spent: the same code cannot then add a device.
-        await _authenticators.PutAsync(
-            new AuthenticatorRecord(session.UserId, request.Secret,
-                codes.Select(code => HashBackupCode(session.UserId, code)).ToList(), step, now),
-            cancellationToken);
+        var enrolled = new AuthenticatorRecord(session.UserId, request.Secret,
+            codes.Select(code => HashBackupCode(session.UserId, code)).ToList(), step, now);
+        await ChangeAsync(session, async () =>
+        {
+            await KeepDisplacedAsync(session.UserId, cancellationToken);
+            await _authenticators.PutAsync(enrolled, cancellationToken);
+            return true;
+        }, cancellationToken);
         _failures.TryRemove(session.UserId, out _);
 
         return new MessageResponse("New devices now need a code from your authenticator.");
@@ -183,7 +204,12 @@ public sealed class AccountSecurityService : IDeviceListener
     public async Task<MessageResponse> DisableAuthenticatorAsync(UserSession session, CancellationToken cancellationToken)
     {
         await RequireBoundAsync(session, cancellationToken);
-        await _authenticators.DeleteAsync(session.UserId, cancellationToken);
+        await ChangeAsync(session, async () =>
+        {
+            await KeepDisplacedAsync(session.UserId, cancellationToken);
+            await _authenticators.DeleteAsync(session.UserId, cancellationToken);
+            return true;
+        }, cancellationToken);
         _failures.TryRemove(session.UserId, out _);
         return new MessageResponse("The authenticator was removed.");
     }
@@ -221,13 +247,7 @@ public sealed class AccountSecurityService : IDeviceListener
         }
 
         var now = UtcNow;
-        if (_failures.TryGetValue(userId, out var failures)
-            && now - failures.WindowStartedUtc < _options.AuthenticatorLockout
-            && failures.Failures >= _options.MaximumAuthenticatorFailures)
-        {
-            throw ApiException.Unauthorized("authenticator_locked",
-                "Too many wrong codes. Wait a while before trying again, or approve the device from one you already use.");
-        }
+        ThrowIfLocked(_failures, userId, now);
 
         if (await AcceptAsync(authenticator, code, now, cancellationToken))
         {
@@ -235,13 +255,28 @@ public sealed class AccountSecurityService : IDeviceListener
             return;
         }
 
-        _failures.AddOrUpdate(userId, (1, now), (_, current) =>
+        CountFailure(_failures, userId, now);
+        throw ApiException.Unauthorized("invalid_authenticator_code", "That code is not right, or was already used.");
+    }
+
+    private void ThrowIfLocked(
+        ConcurrentDictionary<Guid, (int Failures, DateTime WindowStartedUtc)> counts, Guid userId, DateTime now)
+    {
+        if (counts.TryGetValue(userId, out var failures)
+            && now - failures.WindowStartedUtc < _options.AuthenticatorLockout
+            && failures.Failures >= _options.MaximumAuthenticatorFailures)
+        {
+            throw ApiException.Unauthorized("authenticator_locked",
+                "Too many wrong codes. Wait a while before trying again, or approve the device from one you already use.");
+        }
+    }
+
+    private void CountFailure(
+        ConcurrentDictionary<Guid, (int Failures, DateTime WindowStartedUtc)> counts, Guid userId, DateTime now) =>
+        counts.AddOrUpdate(userId, (1, now), (_, current) =>
             now - current.WindowStartedUtc < _options.AuthenticatorLockout
                 ? (current.Failures + 1, current.WindowStartedUtc)
                 : (1, now));
-
-        throw ApiException.Unauthorized("invalid_authenticator_code", "That code is not right, or was already used.");
-    }
 
     private async Task<bool> AcceptAsync(
         AuthenticatorRecord authenticator, string code, DateTime now, CancellationToken cancellationToken)
@@ -259,6 +294,160 @@ public sealed class AccountSecurityService : IDeviceListener
         return await _authenticators.TryReplaceBackupCodesAsync(
             authenticator.UserId, authenticator.BackupCodeHashes, remaining, cancellationToken);
     }
+
+    // ── Replacing the identity ───────────────────────────────────────────────
+
+    /// <summary>
+    /// Sets the caller's recovery authority. Needs a bound session, and works once: whoever holds a stolen
+    /// device has a bound session too, so after that only <see cref="RotateRecoveryAuthorityAsync"/>, a
+    /// replacement or a claim changes it.
+    /// </summary>
+    public async Task PutRecoveryAuthorityAsync(
+        UserSession session, RecoveryAuthority authority, CancellationToken cancellationToken)
+    {
+        await RequireBoundAsync(session, cancellationToken);
+        if (!authority.IsWellFormed)
+            throw ApiException.BadRequest("invalid_authority", "That is not a recovery authority.");
+
+        var record = new RecoveryAuthorityRecord(session.UserId, authority, UtcNow);
+        if (!await ChangeAsync(session, () => _replacements.TryAddAuthorityAsync(record, cancellationToken), cancellationToken))
+            throw ApiException.Conflict("authority_exists", "This account already has a recovery authority.");
+    }
+
+    /// <summary>
+    /// Puts an authority for new recovery words in the current one's place, after which the old words cannot
+    /// replace the identity. It gives as much power over the account as replacing the identity does, so it
+    /// needs the same proof: the current words' signature, and then a code.
+    /// </summary>
+    public async Task RotateRecoveryAuthorityAsync(
+        UserSession session, RecoveryAuthority next, byte[] signature, string? code, CancellationToken cancellationToken)
+    {
+        await RequireBoundAsync(session, cancellationToken);
+        if (!next.IsWellFormed)
+            throw ApiException.BadRequest("invalid_authority", "That is not a recovery authority.");
+        var serverKey = _identity.IdentityKey
+            ?? throw ApiException.ServiceUnavailable("auth_unavailable",
+                "This server has no identity key, so recovery words cannot be changed on it.");
+
+        await ChangeAsync(session, async () =>
+        {
+            var current = await _replacements.FindAuthorityAsync(session.UserId, cancellationToken);
+            if (current is null || !Ed25519Signatures.Verify(current.Authority.PublicKey,
+                    next.RotationBytes(serverKey, session.UserId, current.Authority.PublicKey), signature))
+            {
+                throw ApiException.Unauthorized("invalid_rotation",
+                    "The recovery words could not be changed. Check that the old words are the ones for this account.");
+            }
+
+            await RequireCodeForReplacementAsync(session.UserId, code, cancellationToken);
+            if (!await _replacements.TryRotateAuthorityAsync(
+                    current.Authority.PublicKey, new RecoveryAuthorityRecord(session.UserId, next, UtcNow), cancellationToken))
+            {
+                throw ApiException.Conflict("authority_exists", "That recovery authority is already in use.");
+            }
+
+            return true;
+        }, cancellationToken);
+    }
+
+    /// <summary>The lookup id of the caller's recovery authority, or null when there is none. Needs a bound session.</summary>
+    public async Task<string?> GetRecoveryAuthorityLookupAsync(UserSession session, CancellationToken cancellationToken)
+    {
+        await RequireBoundAsync(session, cancellationToken);
+        return (await _replacements.FindAuthorityAsync(session.UserId, cancellationToken))?.Authority.LookupId;
+    }
+
+    /// <summary>
+    /// The recovery authority stored under a lookup id, for anybody who asks: like
+    /// <see cref="GetSealedRootAsync"/>, the id cannot be guessed and only the recovery words open what is
+    /// sealed. Somebody holding a device can ask too, and learns nothing they can use.
+    /// </summary>
+    public async Task<RecoveryAuthorityRecord> GetRecoveryAuthorityAsync(string? lookupId, CancellationToken cancellationToken)
+    {
+        if (IsLookupId(lookupId)
+            && await _replacements.FindAuthorityByLookupAsync(lookupId!, cancellationToken) is { } found
+            && await _users.FindByIdAsync(found.UserId, cancellationToken) is { Status: UserStatus.Active or UserStatus.LeftDataPreserved })
+        {
+            return found;
+        }
+
+        throw ApiException.NotFound("authority_not_found",
+            "This server has no recovery authority for those recovery words.");
+    }
+
+    /// <summary>
+    /// Checks the code that goes with the recovery words when an identity is replaced or the words are
+    /// changed: from the account's
+    /// authenticator, or from one it displaced within <see cref="E2eeOptions.DisplacedAuthenticatorLifetime"/>,
+    /// because whoever has a stolen device can change the authenticator. None is needed when the account has
+    /// none, or had none that recently. Called by <see cref="DeviceAuthService"/> only once the authority's
+    /// signature is good.
+    /// </summary>
+    /// <remarks>
+    /// The code is checked and not spent, and it may be a step already used: a stolen device holds the
+    /// secret and can spend every step by trying to add a device, so the owner's code must still count. The
+    /// nonce and the words' signature already make this request good only once, and the swap that follows
+    /// drops every authenticator it could be from.
+    /// </remarks>
+    public async Task RequireCodeForReplacementAsync(Guid userId, string? code, CancellationToken cancellationToken)
+    {
+        var now = UtcNow;
+        var oldest = now - _options.DisplacedAuthenticatorLifetime;
+        List<AuthenticatorRecord?> accepted =
+        [
+            await _authenticators.FindAsync(userId, cancellationToken),
+            .. (await _replacements.ListDisplacedAsync(userId, cancellationToken))
+                .Where(displaced => displaced.DisplacedAtUtc >= oldest)
+                .Select(displaced => displaced.Authenticator)
+        ];
+        if (accepted.Contains(null))
+            return;
+
+        code = (code ?? "").Trim();
+        if (code.Length == 0)
+            throw ApiException.Unauthorized("authenticator_required",
+                "Replacing the identity needs a code from your authenticator, or a backup code.");
+        ThrowIfLocked(_replacementFailures, userId, now);
+
+        var hash = HashBackupCode(userId, NormalizeBackupCode(code));
+        if (accepted.Any(authenticator =>
+                Totp.MatchingStep(authenticator!.Secret, code, now) is not null
+                || authenticator.BackupCodeHashes.Contains(hash, StringComparer.Ordinal)))
+        {
+            return;
+        }
+
+        CountFailure(_replacementFailures, userId, now);
+        throw ApiException.Unauthorized("invalid_authenticator_code", "That code is not right, or was already used.");
+    }
+
+    /// <summary>
+    /// Keeps the authenticator about to be changed, for replacing the identity. Only the oldest few are
+    /// kept: changing it over and over must not push the owner's out.
+    /// </summary>
+    private async Task KeepDisplacedAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        var now = UtcNow;
+        await _replacements.DeleteDisplacedAsync(userId, now - _options.DisplacedAuthenticatorLifetime, cancellationToken);
+        if ((await _replacements.ListDisplacedAsync(userId, cancellationToken)).Count >= MaximumDisplaced)
+            return;
+
+        await _replacements.AddDisplacedAsync(
+            new DisplacedAuthenticatorRecord(userId, await _authenticators.FindAsync(userId, cancellationToken), now),
+            cancellationToken);
+    }
+
+    /// <summary>
+    /// Writes what guards the account, with no replacement under way, and only while the session's device is
+    /// still one of its own: a request a stolen device sent just before must not land just after.
+    /// </summary>
+    private Task<T> ChangeAsync<T>(UserSession session, Func<Task<T>> change, CancellationToken cancellationToken) =>
+        _gate.RunAsync(session.UserId, async () =>
+        {
+            if (await _devices.FindDeviceAsync(session.UserId, session.DeviceId!.Value, cancellationToken) is not { IsActive: true })
+                throw ApiException.Unauthorized("invalid_session", "This device is no longer on the account.");
+            return await change();
+        }, cancellationToken);
 
     // ── Recovering without the authenticator ─────────────────────────────────
 
@@ -416,15 +605,49 @@ public sealed class AccountSecurityService : IDeviceListener
     // ── When an identity goes ────────────────────────────────────────────────
 
     /// <summary>
-    /// An identity reset or an erased account: the vault was sealed for an identity that no longer
-    /// exists here, and the authenticator guarded it.
+    /// An identity reset (a claim): the vault was sealed for an identity that no longer exists here, and
+    /// the authenticator and the recovery authority guarded it. An erased account is
+    /// <see cref="OnErasedAsync"/>, which keeps the authority.
     /// </summary>
     public async Task OnIdentityResetAsync(Guid userId, CancellationToken cancellationToken)
     {
         await _vaults.DeleteAsync(userId, cancellationToken);
         await _authenticators.DeleteAsync(userId, cancellationToken);
         await _recoveries.DeleteAllAsync(userId, cancellationToken);
+        await _replacements.DeleteAllAsync(userId, cancellationToken);
         _failures.TryRemove(userId, out _);
+        _replacementFailures.TryRemove(userId, out _);
+    }
+
+    /// <summary>
+    /// An erased account: the vault, the authenticator and the recovery waits go, but the identity key is
+    /// kept, so the recovery authority is kept with it, and so are the authenticators already displaced.
+    /// The current authenticator (or the fact that there was none) is displaced like one that is changed:
+    /// somebody who erases an account and registers the id again with the old identity key cannot, by
+    /// that, take the owner's recovery words or their code away. Runs under <see cref="AccountGate"/> like
+    /// the other writes; callers hold no gate.
+    /// </summary>
+    public Task OnErasedAsync(Guid userId, CancellationToken cancellationToken) =>
+        _gate.RunAsync(userId, async () =>
+        {
+            await KeepDisplacedAsync(userId, cancellationToken);
+            await _vaults.DeleteAsync(userId, cancellationToken);
+            await _authenticators.DeleteAsync(userId, cancellationToken);
+            await _recoveries.DeleteAllAsync(userId, cancellationToken);
+            _failures.TryRemove(userId, out _);
+            _replacementFailures.TryRemove(userId, out _);
+            return true;
+        }, cancellationToken);
+
+    /// <summary>
+    /// A replacement dropped all of that in the same transaction that stored the new identity, and what is
+    /// there now is the new identity's: only the counts are left to clear.
+    /// </summary>
+    public Task OnIdentityReplacedAsync(Guid userId, CancellationToken cancellationToken)
+    {
+        _failures.TryRemove(userId, out _);
+        _replacementFailures.TryRemove(userId, out _);
+        return Task.CompletedTask;
     }
 
     /// <summary>
