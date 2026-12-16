@@ -7,7 +7,11 @@ namespace RaindropServer.E2ee;
 /// <param name="UserId">The user it belongs to.</param>
 /// <param name="IdentityKey">The Ed25519 public key (32 bytes).</param>
 /// <param name="UpdatedAtUtc">When it was set, or last replaced by an identity reset.</param>
-public sealed record UserIdentityRecord(Guid UserId, byte[] IdentityKey, DateTime UpdatedAtUtc);
+/// <param name="ResetAtUtc">When it took another key's place; null for an account's first.</param>
+/// <param name="ResetReason">Why it did.</param>
+public sealed record UserIdentityRecord(
+    Guid UserId, byte[] IdentityKey, DateTime UpdatedAtUtc,
+    DateTime? ResetAtUtc = null, IdentityResetReason ResetReason = IdentityResetReason.Unknown);
 
 /// <summary>One of a user's devices, as its certificate describes it.</summary>
 /// <param name="UserId">The owner.</param>

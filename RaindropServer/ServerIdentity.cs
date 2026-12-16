@@ -60,6 +60,12 @@ public sealed record ServerIdentity(
     public const string E2eeGroupResetCapability = "e2ee.group-reset.v1";
 
     /// <summary>
+    /// Advertised when a person can replace their identity here with their recovery words: the recovery
+    /// authority calls and <c>CompleteAuthRequest.identity_replacement</c>.
+    /// </summary>
+    public const string IdentityReplacementCapability = "identity.replacement.v1";
+
+    /// <summary>
     /// Advertised when calls on this server are end-to-end encrypted: clients encrypt their media with
     /// a key from the voice channel's MLS group, so the media server forwards audio it cannot hear.
     /// A client refuses to join a call it cannot encrypt on a server that says this.

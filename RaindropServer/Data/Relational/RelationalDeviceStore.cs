@@ -19,7 +19,7 @@ internal sealed class RelationalDeviceStore : RelationalStore, IDeviceStore
     }
 
     public Task<UserIdentityRecord?> FindIdentityAsync(Guid userId, CancellationToken cancellationToken) =>
-        FindOneAsync($"SELECT user_id, identity_key, updated_at FROM {IdentityTable} WHERE user_id = @user_id",
+        FindOneAsync($"SELECT user_id, identity_key, updated_at, reset_at, reset_reason FROM {IdentityTable} WHERE user_id = @user_id",
             command => AddValue(command, "@user_id", userId.ToString()),
             ReadIdentity,
             cancellationToken);
@@ -32,7 +32,7 @@ internal sealed class RelationalDeviceStore : RelationalStore, IDeviceStore
 
         var names = InList(userIds.Count, "u");
         return await ReadManyAsync(
-            $"SELECT user_id, identity_key, updated_at FROM {IdentityTable} WHERE user_id IN ({names})",
+            $"SELECT user_id, identity_key, updated_at, reset_at, reset_reason FROM {IdentityTable} WHERE user_id IN ({names})",
             command => BindIds(command, userIds, "u"),
             ReadIdentity,
             cancellationToken);
@@ -46,7 +46,8 @@ internal sealed class RelationalDeviceStore : RelationalStore, IDeviceStore
         try
         {
             await ExecuteAsync(
-                $"INSERT INTO {IdentityTable} (user_id, identity_key, updated_at) VALUES (@user_id, @key, @updated_at)",
+                $"INSERT INTO {IdentityTable} (user_id, identity_key, updated_at, reset_at, reset_reason) " +
+                "VALUES (@user_id, @key, @updated_at, @reset_at, @reset_reason)",
                 command => BindIdentity(command, identity),
                 cancellationToken);
             return true;
@@ -63,7 +64,8 @@ internal sealed class RelationalDeviceStore : RelationalStore, IDeviceStore
     public async Task ReplaceIdentityAsync(UserIdentityRecord identity, CancellationToken cancellationToken)
     {
         var updated = await ExecuteAsync(
-            $"UPDATE {IdentityTable} SET identity_key = @key, updated_at = @updated_at WHERE user_id = @user_id",
+            $"UPDATE {IdentityTable} SET identity_key = @key, updated_at = @updated_at, " +
+            "reset_at = @reset_at, reset_reason = @reset_reason WHERE user_id = @user_id",
             command => BindIdentity(command, identity),
             cancellationToken);
 
@@ -168,13 +170,17 @@ internal sealed class RelationalDeviceStore : RelationalStore, IDeviceStore
     private UserIdentityRecord ReadIdentity(DbDataReader reader) => new(
         Guid.Parse(reader.GetString(0)),
         reader.GetFieldValue<byte[]>(1),
-        Driver.ReadTimestamp(reader, 2));
+        Driver.ReadTimestamp(reader, 2),
+        reader.IsDBNull(3) ? null : Driver.ReadTimestamp(reader, 3),
+        (IdentityResetReason)reader.GetInt32(4));
 
     private void BindIdentity(DbCommand command, UserIdentityRecord identity)
     {
         AddValue(command, "@user_id", identity.UserId.ToString());
         AddBytes(command, "@key", identity.IdentityKey);
         AddTimestamp(command, "@updated_at", identity.UpdatedAtUtc);
+        AddTimestamp(command, "@reset_at", identity.ResetAtUtc);
+        AddValue(command, "@reset_reason", (int)identity.ResetReason);
     }
 
     private static string InList(int count, string prefix) =>

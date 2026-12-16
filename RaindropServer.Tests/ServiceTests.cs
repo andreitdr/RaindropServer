@@ -205,6 +205,36 @@ public class SessionStoreTests
         Assert.True(sessions.IsActive(live.Token));
         Assert.Equal(0, sessions.RemoveExpired());
     }
+
+    /// <summary>
+    /// Validating slides the session's expiry with a write. A removal that lands between the read and
+    /// that write must not be undone by it: once the validators have finished, the token is never valid.
+    /// </summary>
+    [Fact]
+    public async Task A_session_removed_while_it_is_being_validated_stays_removed()
+    {
+        var options = new UserOptions();
+        for (var round = 0; round < 2000; round++)
+        {
+            var sessions = new InMemorySessionStore(options);
+            var user = Guid.NewGuid();
+            var token = sessions.Create(user, "racer").Token;
+            var stop = false;
+            var validators = Enumerable.Range(0, 4).Select(i => Task.Run(() =>
+            {
+                while (!Volatile.Read(ref stop))
+                    sessions.TryValidate(token, out _);
+            })).ToArray();
+
+            Thread.SpinWait(200);
+            sessions.RemoveAllForUser(user);
+            Volatile.Write(ref stop, true);
+            await Task.WhenAll(validators);
+
+            Assert.False(sessions.IsActive(token), $"session resurrected in round {round}");
+            Assert.False(sessions.TryValidate(token, out _), $"session valid again in round {round}");
+        }
+    }
 }
 
 public class DeviceServiceTests
@@ -281,6 +311,46 @@ public class DeviceServiceTests
             service.RegisterDeviceAsync(onPhone, new RegisterDeviceRequest(laptop.Certificate), default))).Code);
         Assert.Single((await service.ListDevicesAsync(onPhone, new ListDevicesRequest([person.UserId]), default))
             .Users.Single().Devices);
+    }
+
+    [Fact]
+    public async Task RegisterDevice_confirms_an_active_device_refuses_a_revoked_one_and_never_writes()
+    {
+        var (service, users, _) = await CreateAsync();
+        var person = new TestIdentity();
+        await Sessions.ActiveUserAsync(users, person.UserId);
+        var phone = person.NewDevice();
+        await service.RegisterCertificateAsync(person.UserId, phone.Certificate, default);
+        var onPhone = Sessions.For(person.UserId, phone.DeviceId);
+
+        var summary = await service.RegisterDeviceAsync(onPhone, new RegisterDeviceRequest(phone.Certificate), default);
+        Assert.Equal(phone.DeviceId, summary.DeviceId);
+
+        // A tampered or foreign certificate is refused with the usual codes.
+        var tampered = (byte[])phone.Certificate.Clone();
+        tampered[^1] ^= 1;
+        Assert.Equal("invalid_certificate", (await Assert.ThrowsAsync<ApiException>(() =>
+            service.RegisterDeviceAsync(onPhone, new RegisterDeviceRequest(tampered), default))).Code);
+        var stranger = Sessions.For(Guid.NewGuid(), phone.DeviceId);
+        await Sessions.ActiveUserAsync(users, stranger.UserId);
+        Assert.Equal("certificate_mismatch", (await Assert.ThrowsAsync<ApiException>(() =>
+            service.RegisterDeviceAsync(stranger, new RegisterDeviceRequest(phone.Certificate), default))).Code);
+
+        // Revoked: the id is taken.
+        var laptop = person.NewDevice();
+        await service.RegisterCertificateAsync(person.UserId, laptop.Certificate, default);
+        var onLaptop = Sessions.For(person.UserId, laptop.DeviceId);
+        await service.RevokeDeviceAsync(onPhone, new RevokeDeviceRequest(laptop.DeviceId), default);
+        Assert.Equal("device_exists", (await Assert.ThrowsAsync<ApiException>(() =>
+            service.RegisterDeviceAsync(onLaptop, new RegisterDeviceRequest(laptop.Certificate), default))).Code);
+
+        // After a reset nothing is re-created: no identity and no device come back.
+        await service.EraseAsync(person.UserId, default);
+        Assert.Equal("identity_mismatch", (await Assert.ThrowsAsync<ApiException>(() =>
+            service.RegisterDeviceAsync(onPhone, new RegisterDeviceRequest(phone.Certificate), default))).Code);
+        var listed = await service.ListDevicesAsync(onPhone, new ListDevicesRequest([person.UserId]), default);
+        Assert.Null(listed.Users.Single().IdentityKey);
+        Assert.Empty(listed.Users.Single().Devices);
     }
 
     [Fact]

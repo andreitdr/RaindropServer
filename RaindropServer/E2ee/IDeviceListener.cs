@@ -14,6 +14,21 @@ public interface IDeviceListener
 
     /// <summary>The user's identity key is gone and every device of theirs revoked.</summary>
     Task OnIdentityResetAsync(Guid userId, CancellationToken cancellationToken) => Task.CompletedTask;
+
+    /// <summary>
+    /// The user's account was erased: every device of theirs is revoked, but the identity key is kept, so
+    /// the id can come back only with the identity that held it. By default, the same as a reset; a
+    /// listener that keeps something for that identity's return overrides it.
+    /// </summary>
+    Task OnErasedAsync(Guid userId, CancellationToken cancellationToken) =>
+        OnIdentityResetAsync(userId, cancellationToken);
+
+    /// <summary>
+    /// The user put a new identity in the old one's place (<see cref="DeviceAuthService"/>). The new one is
+    /// already stored. By default, the same as a reset.
+    /// </summary>
+    Task OnIdentityReplacedAsync(Guid userId, CancellationToken cancellationToken) =>
+        OnIdentityResetAsync(userId, cancellationToken);
 }
 
 /// <summary>End-to-end encryption limits.</summary>
@@ -60,6 +75,12 @@ public sealed class E2eeOptions
     /// only bounds somebody who has the recovery words already.
     /// </summary>
     public int MaximumPendingRecoveries { get; set; } = 5;
+
+    /// <summary>
+    /// How long an authenticator the account changed still approves replacing its identity, and nothing
+    /// else: a stolen device can change it, and this is how long its owner has to notice.
+    /// </summary>
+    public TimeSpan DisplacedAuthenticatorLifetime { get; set; } = TimeSpan.FromDays(30);
 
     /// <summary>How long a claim code the server's owner issued (<see cref="AccountClaimService"/>) works.</summary>
     public TimeSpan ClaimLifetime { get; set; } = TimeSpan.FromHours(24);

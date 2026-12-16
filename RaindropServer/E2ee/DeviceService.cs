@@ -77,21 +77,46 @@ public sealed class DeviceService
     {
         await RequireActiveAsync(session, cancellationToken);
         RequireBound(session);
-        if (DeviceCertificate.Parse(request.Certificate).DeviceId != session.DeviceId)
+
+        var certificate = DeviceCertificate.Parse(request.Certificate);
+        if (certificate.DeviceId != session.DeviceId)
             throw ApiException.Forbidden("certificate_mismatch",
                 "That certificate is for another device. A new device is added by signing in with it.");
+        if (certificate.UserId != session.UserId)
+            throw ApiException.Forbidden("certificate_mismatch", "That certificate is for a different user.");
+        if (!certificate.IsSignatureValid())
+            throw ApiException.BadRequest("invalid_certificate", "The certificate's signature does not verify.");
 
-        return ToSummary(await RegisterCertificateAsync(session.UserId, request.Certificate, cancellationToken));
+        // Only reads: this call writes nothing, so a session that outlives its device (or a reset of the
+        // account's identity) cannot re-create an identity or a device through it.
+        var device = await _devices.FindDeviceAsync(session.UserId, session.DeviceId!.Value, cancellationToken);
+        if (device is { IsActive: true } && device.Certificate.AsSpan().SequenceEqual(request.Certificate))
+            return ToSummary(device);
+
+        // Not confirmed. The account's identity may have changed or been reset since: that is told apart
+        // from a device that was simply revoked, because the client answers each differently.
+        var identity = await _devices.FindIdentityAsync(session.UserId, cancellationToken);
+        if (identity is null || !CryptographicOperations.FixedTimeEquals(identity.IdentityKey, certificate.UserIdentityKey))
+            throw ApiException.Conflict("identity_mismatch",
+                "That certificate was signed by a different identity key than this account's. Sign in with " +
+                "the identity this account belongs to.");
+
+        throw ApiException.Conflict("device_exists",
+            device is null
+                ? "This device is not on the account. A device is added by signing in with it."
+                : "This account already has a device with that id.");
     }
 
     /// <summary>
     /// The rule behind <see cref="RegisterDeviceAsync"/>, for a caller that has already established
     /// who <paramref name="userId"/> is — a session, or <see cref="DeviceAuthService"/> signing a
     /// device in. The certificate must be about that user and signed by their identity key; when they
-    /// have none yet this device establishes it.
+    /// have none yet this device establishes it, for <paramref name="resetReason"/> when the account had
+    /// another before.
     /// </summary>
     public async Task<DeviceRecord> RegisterCertificateAsync(
-        Guid userId, byte[]? certificateBytes, CancellationToken cancellationToken)
+        Guid userId, byte[]? certificateBytes, CancellationToken cancellationToken,
+        IdentityResetReason? resetReason = null)
     {
         var certificate = DeviceCertificate.Parse(certificateBytes);
         if (certificate.UserId != userId)
@@ -104,7 +129,9 @@ public sealed class DeviceService
         if (identity is null)
         {
             await _devices.TryCreateIdentityAsync(
-                new UserIdentityRecord(userId, certificate.UserIdentityKey, now), cancellationToken);
+                new UserIdentityRecord(userId, certificate.UserIdentityKey, now,
+                    resetReason is null ? null : now, resetReason ?? IdentityResetReason.Unknown),
+                cancellationToken);
             identity = await _devices.FindIdentityAsync(userId, cancellationToken);
         }
 
@@ -132,10 +159,7 @@ public sealed class DeviceService
         if (!await _devices.AddDeviceAsync(device, cancellationToken))
             throw ApiException.Conflict("device_exists", "This account already has a device with that id.");
 
-        await NotifyAsync(listener => listener.OnDeviceAddedAsync(device, cancellationToken));
-        await _events.PublishAsync(E2eeEventTypes.DeviceAdded,
-            new DeviceEvent(device.UserId, device.DeviceId, device.Certificate));
-
+        await AnnounceAddedAsync(device, cancellationToken);
         return device;
     }
 
@@ -159,7 +183,9 @@ public sealed class DeviceService
             .Select(id => new UserDevices(
                 id,
                 identities.GetValueOrDefault(id)?.IdentityKey,
-                devices[id].Select(ToSummary).ToList()))
+                devices[id].Select(ToSummary).ToList(),
+                identities.GetValueOrDefault(id)?.ResetAtUtc,
+                identities.GetValueOrDefault(id)?.ResetReason ?? IdentityResetReason.Unknown))
             .ToList());
     }
 
@@ -182,7 +208,9 @@ public sealed class DeviceService
         if (!await _devices.RevokeDeviceAsync(session.UserId, request.DeviceId, now, cancellationToken))
             throw ApiException.NotFound("device_not_found", "No active device of yours has that id.");
 
-        await AfterRevokedAsync(device with { RevokedAtUtc = now }, cancellationToken);
+        // The revoke is written: ending the device's sessions and tidying up after it must not depend on
+        // the caller still being connected, or hanging up would leave a revoked device signed in.
+        await AfterRevokedAsync(device with { RevokedAtUtc = now }, CancellationToken.None);
         return new MessageResponse("The device was revoked.");
     }
 
@@ -194,7 +222,42 @@ public sealed class DeviceService
     public async Task ResetIdentityForClaimAsync(Guid userId, CancellationToken cancellationToken)
     {
         await EraseAsync(userId, cancellationToken);
-        await _events.PublishAsync(E2eeEventTypes.IdentityReset, new IdentityResetEvent(userId));
+        await _events.PublishAsync(E2eeEventTypes.IdentityReset, new IdentityResetEvent(userId, IdentityResetReason.Claimed));
+    }
+
+    /// <summary>
+    /// Ends every session of an account, at once and without waiting for anything. Used the moment its
+    /// identity may have been replaced or reset, before any slower clean-up can fail or be cancelled.
+    /// </summary>
+    internal void EndAllSessions(Guid userId) => _sessions.RemoveAllForUser(userId);
+
+    /// <summary>
+    /// Ends what the old identity had open once a new one has taken its place in the database: its devices'
+    /// sessions, their key packages and push targets. Every member is told, then of the new device.
+    /// The change is already committed, so nothing here takes the caller's token: a caller that hangs up
+    /// must not leave the old identity's sessions open. Every session of the account ends first, before
+    /// the first await; what the per-device clean-up does afterwards is keyed on devices, not on sessions.
+    /// </summary>
+    internal async Task AfterReplacedAsync(IReadOnlyList<DeviceRecord> replaced, DeviceRecord device)
+    {
+        EndAllSessions(device.UserId);
+        var cancellationToken = CancellationToken.None;
+
+        foreach (var old in replaced)
+            await AfterRevokedAsync(old with { RevokedAtUtc = device.CreatedAtUtc }, cancellationToken);
+        EndAllSessions(device.UserId);
+
+        await NotifyAsync(listener => listener.OnIdentityReplacedAsync(device.UserId, cancellationToken), cancellationToken);
+        await _events.PublishAsync(E2eeEventTypes.IdentityReset,
+            new IdentityResetEvent(device.UserId, IdentityResetReason.RecoveryWords));
+        await AnnounceAddedAsync(device, cancellationToken);
+    }
+
+    private async Task AnnounceAddedAsync(DeviceRecord device, CancellationToken cancellationToken)
+    {
+        await NotifyAsync(listener => listener.OnDeviceAddedAsync(device, cancellationToken), cancellationToken);
+        await _events.PublishAsync(E2eeEventTypes.DeviceAdded,
+            new DeviceEvent(device.UserId, device.DeviceId, device.Certificate));
     }
 
     /// <summary>
@@ -206,6 +269,11 @@ public sealed class DeviceService
     /// </summary>
     public async Task EraseAsync(Guid userId, CancellationToken cancellationToken, bool keepIdentityKey = false)
     {
+        // Every session ends first, before the first await: one still in flight must not act on the
+        // account while its devices and identity are being removed. The per-device clean-up below
+        // still runs, for what is keyed on devices rather than on sessions.
+        EndAllSessions(userId);
+
         var devices = await _devices.ListDevicesAsync([userId], includeRevoked: false, cancellationToken);
         var now = UtcNow;
 
@@ -216,7 +284,13 @@ public sealed class DeviceService
         foreach (var device in devices)
             await AfterRevokedAsync(device with { RevokedAtUtc = now }, cancellationToken);
 
-        await NotifyAsync(listener => listener.OnIdentityResetAsync(userId, cancellationToken));
+        // An erased account keeps its identity key, so what is bound to that key (the recovery authority)
+        // is kept with it; a claim drops the key, and so everything.
+        await NotifyAsync(
+            keepIdentityKey
+                ? listener => listener.OnErasedAsync(userId, cancellationToken)
+                : listener => listener.OnIdentityResetAsync(userId, cancellationToken),
+            cancellationToken);
     }
 
     private async Task AfterRevokedAsync(DeviceRecord device, CancellationToken cancellationToken)
@@ -228,13 +302,13 @@ public sealed class DeviceService
             {
                 await listener.OnSessionsChangedAsync(device.UserId, cancellationToken);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 Console.Error.WriteLine($"[raindrop] {listener.GetType().Name} failed for member {device.UserId}: {ex.Message}");
             }
         }
 
-        await NotifyAsync(listener => listener.OnDeviceRevokedAsync(device, cancellationToken));
+        await NotifyAsync(listener => listener.OnDeviceRevokedAsync(device, cancellationToken), cancellationToken);
         await _events.PublishAsync(E2eeEventTypes.DeviceRevoked,
             new DeviceEvent(device.UserId, device.DeviceId, device.Certificate));
     }
@@ -302,7 +376,7 @@ public sealed class DeviceService
         return user;
     }
 
-    private async Task NotifyAsync(Func<IDeviceListener, Task> call)
+    private async Task NotifyAsync(Func<IDeviceListener, Task> call, CancellationToken cancellationToken)
     {
         foreach (var listener in _deviceListeners)
         {
@@ -310,7 +384,7 @@ public sealed class DeviceService
             {
                 await call(listener);
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
                 Console.Error.WriteLine($"[raindrop] {listener.GetType().Name} failed: {ex.Message}");
             }

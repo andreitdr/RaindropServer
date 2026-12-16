@@ -102,6 +102,38 @@ internal sealed class RelationalUserStore : RelationalStore, IUserStore
             throw new InvalidOperationException($"No user row exists for UUID {user.UserId}.");
     }
 
+    public async Task<bool> TryRecordLoginAsync(Guid userId, DateTime loginAtUtc, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+
+        command.CommandText = $"UPDATE {Table} SET last_login_at = @last_login_at WHERE user_id = @user_id AND status = @status";
+        AddValue(command, "@user_id", userId.ToString());
+        AddTimestamp(command, "@last_login_at", loginAtUtc);
+        AddValue(command, "@status", (int)UserStatus.Active);
+
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task<bool> TryTransitionAsync(
+        Guid userId, UserStatus expected, UserStatus status, DateTime? leftAtUtc, DateTime? dataExpiresAtUtc,
+        CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+
+        command.CommandText =
+            $"UPDATE {Table} SET status = @status, left_at = @left_at, data_expires_at = @data_expires_at " +
+            "WHERE user_id = @user_id AND status = @expected";
+        AddValue(command, "@user_id", userId.ToString());
+        AddValue(command, "@status", (int)status);
+        AddTimestamp(command, "@left_at", leftAtUtc);
+        AddTimestamp(command, "@data_expires_at", dataExpiresAtUtc);
+        AddValue(command, "@expected", (int)expected);
+
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
     public Task<IReadOnlyList<UserRecord>> ListByStatusAsync(UserStatus status, CancellationToken cancellationToken) =>
         ReadManyAsync($"{SelectSql} WHERE status = @status ORDER BY username_normalized",
             command => AddValue(command, "@status", (int)status),

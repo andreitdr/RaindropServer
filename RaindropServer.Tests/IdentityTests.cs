@@ -36,6 +36,40 @@ public class Ed25519Tests
 
 public class DeviceCertificateTests
 {
+    [Theory]
+    [InlineData("D", false, true)]
+    [InlineData("D", true, false)]
+    [InlineData("B", false, false)]
+    [InlineData("N", false, false)]
+    public void An_id_is_accepted_in_one_spelling_only(string format, bool upper, bool accepted)
+    {
+        // With letters in it, or upper case would change nothing.
+        var id = Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e").ToString(format);
+        var other = Guid.NewGuid().ToString("D");
+        var odd = upper ? id.ToUpperInvariant() : id;
+
+        foreach (var (user, device) in new[] { (odd, other), (other, odd) })
+        {
+            var bytes = new List<byte> { 1 };
+            foreach (var field in new[]
+                     {
+                         System.Text.Encoding.UTF8.GetBytes(user), System.Text.Encoding.UTF8.GetBytes(device),
+                         new byte[32], new byte[32]
+                     })
+            {
+                bytes.AddRange([(byte)(field.Length >> 8), (byte)field.Length, .. field]);
+            }
+
+            bytes.AddRange(new byte[8]);
+            bytes.AddRange([0, 64, .. new byte[64]]);
+
+            if (accepted)
+                Assert.Equal(Guid.Parse(user), DeviceCertificate.Parse([.. bytes]).UserId);
+            else
+                Assert.Throws<ApiException>(() => DeviceCertificate.Parse([.. bytes]));
+        }
+    }
+
     [Fact]
     public void A_certificate_from_the_rust_core_parses_and_verifies()
     {

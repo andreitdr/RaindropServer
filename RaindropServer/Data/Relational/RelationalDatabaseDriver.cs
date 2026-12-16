@@ -114,6 +114,10 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
         new RelationalRecoveryStore(this, options.ConnectionString);
 
     /// <inheritdoc />
+    public IIdentityReplacementStore CreateIdentityReplacementStore(DatabaseOptions options) =>
+        new RelationalIdentityReplacementStore(this, options.ConnectionString);
+
+    /// <inheritdoc />
     public IMlsGroupStore CreateMlsGroupStore(DatabaseOptions options) =>
         new RelationalMlsGroupStore(this, options.ConnectionString);
 
@@ -229,7 +233,9 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
         RelationalMessagePinStore.Table,
         RelationalChannelLayoutStore.Table,
         RelationalMemberBlockStore.Table,
-        RelationalMemberProfileStore.Table
+        RelationalMemberProfileStore.Table,
+        RelationalIdentityReplacementStore.AuthorityTable,
+        RelationalIdentityReplacementStore.DisplacedTable
     ];
 
     /// <inheritdoc />

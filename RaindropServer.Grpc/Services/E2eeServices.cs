@@ -62,6 +62,39 @@ public sealed class DeviceGrpcService : Proto.DeviceService.DeviceServiceBase
         return new Proto.GetSealedRootResponse { SealedRoot = Bytes(sealedRoot.SealedRoot), Vault = Bytes(sealedRoot.Vault) };
     }
 
+    public override async Task<Proto.PutRecoveryAuthorityResponse> PutRecoveryAuthority(
+        Proto.PutRecoveryAuthorityRequest request, ServerCallContext context)
+    {
+        await _security.PutRecoveryAuthorityAsync(context.Session(), request.Authority.ToCore(), context.CancellationToken);
+        return new Proto.PutRecoveryAuthorityResponse();
+    }
+
+    public override async Task<Proto.RotateRecoveryAuthorityResponse> RotateRecoveryAuthority(
+        Proto.RotateRecoveryAuthorityRequest request, ServerCallContext context)
+    {
+        await _security.RotateRecoveryAuthorityAsync(context.Session(), request.Next.ToCore(), request.Signature.ToByteArray(),
+            request.HasAuthenticatorCode ? request.AuthenticatorCode : null, context.CancellationToken);
+        return new Proto.RotateRecoveryAuthorityResponse();
+    }
+
+    public override async Task<Proto.GetRecoveryAuthorityStatusResponse> GetRecoveryAuthorityStatus(
+        Proto.GetRecoveryAuthorityStatusRequest request, ServerCallContext context)
+    {
+        var response = new Proto.GetRecoveryAuthorityStatusResponse();
+        if (await _security.GetRecoveryAuthorityLookupAsync(context.Session(), context.CancellationToken) is { } lookupId)
+            response.LookupId = lookupId;
+        return response;
+    }
+
+    [AllowAnonymous]
+    public override async Task<Proto.GetRecoveryAuthorityResponse> GetRecoveryAuthority(
+        Proto.GetRecoveryAuthorityRequest request, ServerCallContext context)
+    {
+        _throttle.Check(context.Caller());
+        var found = await _security.GetRecoveryAuthorityAsync(request.LookupId, context.CancellationToken);
+        return new Proto.GetRecoveryAuthorityResponse { UserId = Text(found.UserId), Authority = found.Authority.ToProto() };
+    }
+
     public override async Task<Proto.EnrollAuthenticatorResponse> EnrollAuthenticator(
         Proto.EnrollAuthenticatorRequest request, ServerCallContext context) =>
         new()
