@@ -515,7 +515,7 @@ async Task PrintVoiceCallsAsync()
     }
 }
 
-// The latest reports: encrypted messages members revealed to moderators, each proven by its author's
+// The latest reports: encrypted messages members revealed to administrators, each proven by its author's
 // device signature.
 async Task PrintReportsAsync(string[] words)
 {
@@ -551,8 +551,8 @@ async Task PrintReportsAsync(string[] words)
     }
 }
 
-// Closes a report from the console. Nothing is destroyed, so no 'yes' is asked for; moderators' screens
-// follow through the same event a moderator's own change sends.
+// Closes a report from the console. Nothing is destroyed, so no 'yes' is asked for; administrators' screens
+// follow through the same event an administrator's own change sends.
 async Task ResolveReportAsync(string[] words)
 {
     var dismiss = words[0].Equals("report-dismiss", StringComparison.OrdinalIgnoreCase);

@@ -2,6 +2,7 @@ using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using Microsoft.Extensions.DependencyInjection;
 using RaindropServer.Attachments;
+using RaindropServer.Channels.Text;
 using RaindropServer.Channels.Voice;
 using RaindropServer.Dashboard.Metrics;
 using RaindropServer.Data;
@@ -19,7 +20,8 @@ public sealed record DashboardStatus(
     ClientSection Clients,
     AccountSection Accounts,
     StorageSection Storage,
-    EnvironmentSection Environment);
+    EnvironmentSection Environment,
+    long? OpenReports);
 
 /// <summary>The server itself: which build, since when, and what it is set up to do.</summary>
 public sealed record ServerSection(
@@ -109,7 +111,20 @@ public sealed class DashboardStatusService
             await ReadClientsAsync(cancellationToken),
             await ReadAccountsAsync(cancellationToken),
             await ReadStorageAsync(cancellationToken),
-            ReadEnvironment());
+            ReadEnvironment(),
+            await CountOpenReportsAsync(cancellationToken));
+    }
+
+    private async Task<long?> CountOpenReportsAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _services.GetRequiredService<IMessageReportStore>().CountAsync(ReportStatus.Open, cancellationToken);
+        }
+        catch (NotSupportedException)
+        {
+            return null;
+        }
     }
 
     private ServerSection ReadServer(DateTime now)

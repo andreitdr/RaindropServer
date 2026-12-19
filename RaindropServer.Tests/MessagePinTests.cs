@@ -3,6 +3,7 @@ using Microsoft.Extensions.DependencyInjection;
 using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.E2ee;
+using RaindropServer.Events;
 using RaindropServer.Roles;
 using RaindropServer.Users;
 
@@ -59,7 +60,9 @@ public class MessagePinServiceTests
         FixedPermissions Permissions,
         RecordingPublisher Events,
         ChannelRecord Channel,
-        TextChannelModule Module);
+        TextChannelModule Module,
+        IChannelStore Channels,
+        ITextMessageStore Messages);
 
     private static async Task<Setup> CreateAsync()
     {
@@ -82,7 +85,7 @@ public class MessagePinServiceTests
         var text = new TextChannelService(channelService, messages, groups, channelOptions, events, listeners,
             updates: updates);
         return new Setup(text, new MessagePinService(channelService, messages, pins, text, events), pins,
-            permissions, events, channel, module);
+            permissions, events, channel, module, channels, messages);
     }
 
     private static UserSession MemberOf(Setup setup, Permission granted = Member)
@@ -133,6 +136,48 @@ public class MessagePinServiceTests
         Assert.True(await setup.Pins.UnpinAsync(mod, older.MessageId, default));
         Assert.False(await setup.Pins.UnpinAsync(mod, older.MessageId, default));
         Assert.Equal([newer.MessageId], LastPins(setup).Pins.Select(p => p.MessageId));
+    }
+
+    [Fact]
+    public async Task The_owner_deletes_a_message_from_outside_any_account_but_never_a_direct_one()
+    {
+        var setup = await CreateAsync();
+        var (mod, alice) = (MemberOf(setup, Moderator), MemberOf(setup));
+        var message = await SayAsync(setup, alice);
+        await setup.Pins.PinAsync(mod, message.MessageId, default);
+
+        var deleted = await setup.Text.DeleteFromConsoleAsync(message.MessageId, default);
+        Assert.True(deleted.Deleted);
+        Assert.Null(deleted.DeletedBy);
+        Assert.Null(deleted.Ciphertext);
+
+        // The listeners ran, and those who see the channel heard, exactly as when a member deletes it.
+        Assert.Empty(LastPins(setup).Pins);
+        var (_, data, audience) = Assert.Single(setup.Events.Published, e => e.Type == ServerEventTypes.MessageDeleted);
+        Assert.Equal(message.MessageId, Assert.IsType<ChannelMessage>(data).MessageId);
+        Assert.True(await audience!(alice.UserId, default));
+
+        // Again: already gone, and nothing more is said.
+        Assert.True((await setup.Text.DeleteFromConsoleAsync(message.MessageId, default)).Deleted);
+        Assert.Single(setup.Events.Published, e => e.Type == ServerEventTypes.MessageDeleted);
+
+        Assert.Equal("message_not_found", await CodeOf(() => setup.Text.DeleteFromConsoleAsync(Guid.NewGuid(), default)));
+
+        var name = $"dm{Guid.NewGuid():N}";
+        var direct = new ChannelRecord
+        {
+            ChannelId = Guid.NewGuid(), Name = name, NameNormalized = name, Type = ChannelType.Text,
+            CreatedBy = alice.UserId, CreatedAtUtc = DateTime.UtcNow, DirectA = alice.UserId, DirectB = mod.UserId
+        };
+        await setup.Channels.InsertAsync(direct, default);
+        var secret = new TextMessageRecord
+        {
+            MessageId = Guid.NewGuid(), ChannelId = direct.ChannelId, AuthorId = alice.UserId,
+            SentAtUtc = DateTime.UtcNow, Ciphertext = [1, 2, 3], Epoch = 5, SenderDeviceId = Guid.NewGuid()
+        };
+        await setup.Messages.InsertAsync(secret, default);
+        Assert.Equal("missing_permission", await CodeOf(() => setup.Text.DeleteFromConsoleAsync(secret.MessageId, default)));
+        Assert.False((await setup.Messages.FindByIdAsync(secret.MessageId, default))!.IsDeleted);
     }
 
     [Fact]

@@ -7,6 +7,8 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using RaindropServer.Channels;
+using RaindropServer.Channels.Text;
 using RaindropServer.Configuration;
 using RaindropServer.Dashboard;
 using RaindropServer.Dashboard.Metrics;
@@ -386,9 +388,10 @@ public sealed class DashboardServer : IAsyncDisposable
     private readonly WebApplication _app;
     private readonly string _folder;
 
-    private DashboardServer(WebApplication app, string folder)
+    private DashboardServer(WebApplication app, string folder, List<string> audited)
     {
         _app = app;
+        Audited = audited;
         _folder = folder;
         Channel = GrpcChannel.ForAddress(app.GetTestServer().BaseAddress,
             new GrpcChannelOptions { HttpHandler = app.GetTestServer().CreateHandler() });
@@ -397,6 +400,9 @@ public sealed class DashboardServer : IAsyncDisposable
     public GrpcChannel Channel { get; }
 
     public IServiceProvider Services => _app.Services;
+
+    /// <summary>The lines written to the dashboard's audit log.</summary>
+    public List<string> Audited { get; }
 
     public string SetupCode => Services.GetRequiredService<DashboardAuth>().PendingSetupCode!;
 
@@ -416,12 +422,13 @@ public sealed class DashboardServer : IAsyncDisposable
         });
         await services.InitializeRaindropDatabaseAsync();
 
+        var audited = new List<string>();
         var dashboard = new DashboardOptions
         {
             Enabled = true,
             Url = $"https://0.0.0.0:{Port}",
             CredentialsPath = Path.Combine(folder, "dashboard-account.json"),
-            Audit = _ => { }
+            Audit = audited.Add
         };
         services.AddRaindropDashboard(dashboard);
         services.AddSingleton<IStartupFilter, LocalPortFromHeader>();
@@ -431,7 +438,7 @@ public sealed class DashboardServer : IAsyncDisposable
 
         var app = ServerHost.Build(services, host, builder => builder.WebHost.UseTestServer());
         await app.StartAsync();
-        return new DashboardServer(app, folder);
+        return new DashboardServer(app, folder, audited);
     }
 
     /// <summary>A browser on the dashboard's port, sending its origin as a browser would.</summary>
@@ -576,7 +583,7 @@ public class DashboardHttpTests
         Assert.False(state.GetProperty("setUp").GetBoolean());
         Assert.False(state.GetProperty("signedIn").GetBoolean());
 
-        foreach (var path in new[] { "/api/status", "/api/history", "/api/recoveries", "/api/accounts/lookup?q=x" })
+        foreach (var path in new[] { "/api/status", "/api/history", "/api/recoveries", "/api/accounts/lookup?q=x", "/api/reports" })
             Assert.Equal(HttpStatusCode.Unauthorized, (await browser.GetAsync(path)).StatusCode);
 
         // A page elsewhere cannot set it up through somebody's browser, even with the code.
@@ -618,6 +625,103 @@ public class DashboardHttpTests
 
         Assert.Equal(HttpStatusCode.OK, (await browser.SendAsync(HttpMethod.Delete, $"/api/invites/{inviteId}")).StatusCode);
         Assert.Empty((await browser.JsonAsync("/api/invites")).EnumerateArray());
+    }
+
+    [Fact]
+    public async Task The_owner_reviews_reports_deletes_the_message_and_the_log_never_says_what_it_said()
+    {
+        await using var server = await DashboardServer.StartAsync();
+        var (author, reporter) = (await server.RegisterAsync(), await server.RegisterAsync());
+        var channels = server.Services.GetRequiredService<IChannelStore>();
+        var messages = server.Services.GetRequiredService<ITextMessageStore>();
+        var store = server.Services.GetRequiredService<IMessageReportStore>();
+        var channel = await Sessions.ChannelAsync(channels, Guid.NewGuid());
+
+        var message = new TextMessageRecord
+        {
+            MessageId = Guid.NewGuid(), ChannelId = channel.ChannelId, AuthorId = author.UserId,
+            SentAtUtc = DateTime.UtcNow, Ciphertext = [1, 2, 3], Epoch = 1, SenderDeviceId = Guid.NewGuid()
+        };
+        await messages.InsertAsync(message, default);
+        var at = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        var report = new MessageReportRecord(Guid.NewGuid(), message.MessageId, channel.ChannelId, author.UserId,
+            Guid.NewGuid(), reporter.UserId, "<b>revealed words</b>", "spam", at.AddMinutes(-5), at);
+        await store.AddAsync(report, default);
+        var gone = MessageReportStoreTests.Report(Guid.NewGuid(), at.AddMinutes(1));
+        await store.AddAsync(gone, default);
+
+        var browser = await SignedInAsync(server);
+        Assert.Equal(2, (await browser.JsonAsync("/api/status")).GetProperty("openReports").GetInt64());
+
+        // Newest first; the second's channel and people are long gone.
+        var open = (await browser.JsonAsync("/api/reports?tab=open")).GetProperty("reports").EnumerateArray().ToList();
+        Assert.Equal([gone.ReportId, report.ReportId], open.Select(r => r.GetProperty("reportId").GetGuid()));
+        Assert.Equal("deleted_channel", open[0].GetProperty("place").GetString());
+        Assert.Equal("erased", open[0].GetProperty("authorState").GetString());
+        Assert.False(open[0].GetProperty("canDelete").GetBoolean());
+        Assert.Equal("channel", open[1].GetProperty("place").GetString());
+        Assert.Equal(channel.Name, open[1].GetProperty("channelName").GetString());
+        Assert.Equal(author.Username, open[1].GetProperty("author").GetString());
+        Assert.Equal(reporter.Username, open[1].GetProperty("reporter").GetString());
+        Assert.Equal("active", open[1].GetProperty("authorState").GetString());
+        Assert.Equal("<b>revealed words</b>", open[1].GetProperty("body").GetString());
+        Assert.True(open[1].GetProperty("canDelete").GetBoolean());
+        Assert.Equal("invalid_query", await CodeOf(await browser.GetAsync("/api/reports?tab=everything")));
+        Assert.Equal("invalid_cursor", await CodeOf(await browser.GetAsync("/api/reports?before=nonsense")));
+
+        // Another site cannot act through the owner's browser.
+        browser.Origin = "https://evil.example";
+        Assert.Equal("cross_origin", await CodeOf(await browser.PostAsync($"/api/reports/{report.ReportId}/status", new { status = "resolved" })));
+        Assert.Equal("cross_origin", await CodeOf(await browser.SendAsync(HttpMethod.Delete, $"/api/reports/{report.ReportId}/message")));
+        browser.Origin = "http://localhost";
+
+        // Deleting the message leaves its report open.
+        Assert.Equal(HttpStatusCode.NoContent,
+            (await browser.SendAsync(HttpMethod.Delete, $"/api/reports/{report.ReportId}/message")).StatusCode);
+        Assert.True((await messages.FindByIdAsync(message.MessageId, default))!.IsDeleted);
+        Assert.Equal(ReportStatus.Open, (await store.FindAsync(report.ReportId, default))!.Status);
+        Assert.Equal("report_not_found",
+            await CodeOf(await browser.SendAsync(HttpMethod.Delete, $"/api/reports/{Guid.NewGuid()}/message")));
+
+        var resolved = await browser.PostAsync($"/api/reports/{report.ReportId}/status", new { status = "resolved", note = "private note" });
+        var view = await resolved.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("resolved", view.GetProperty("status").GetString());
+        Assert.Equal("private note", view.GetProperty("resolutionNote").GetString());
+        Assert.Equal(JsonValueKind.Null, view.GetProperty("resolvedBy").ValueKind);
+        Assert.False(view.GetProperty("canDelete").GetBoolean());
+        Assert.Equal(1, (await browser.JsonAsync("/api/status")).GetProperty("openReports").GetInt64());
+        var closed = Assert.Single((await browser.JsonAsync("/api/reports?tab=closed")).GetProperty("reports").EnumerateArray());
+        Assert.Equal(report.ReportId, closed.GetProperty("reportId").GetGuid());
+
+        Assert.Equal(HttpStatusCode.OK,
+            (await browser.PostAsync($"/api/reports/{report.ReportId}/status", new { status = "open" })).StatusCode);
+        Assert.Equal("invalid_report_status",
+            await CodeOf(await browser.PostAsync($"/api/reports/{report.ReportId}/status", new { status = "burned" })));
+
+        // Each change is in the log by the report's id, without the text or the note.
+        Assert.Equal(3, server.Audited.Count(line => line.Contains(report.ReportId.ToString())));
+        Assert.DoesNotContain(server.Audited, line => line.Contains("revealed words") || line.Contains("private note"));
+    }
+
+    [Fact]
+    public async Task Reports_are_read_a_page_at_a_time()
+    {
+        await using var server = await DashboardServer.StartAsync();
+        var store = server.Services.GetRequiredService<IMessageReportStore>();
+        var at = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
+        for (var i = 0; i < 60; i++)
+            await store.AddAsync(MessageReportStoreTests.Report(Guid.NewGuid(), at.AddMinutes(i)), default);
+
+        var browser = await SignedInAsync(server);
+        var first = await browser.JsonAsync("/api/reports");
+        var cursor = first.GetProperty("nextCursor").GetString()!;
+        var second = await browser.JsonAsync($"/api/reports?before={Uri.EscapeDataString(cursor)}");
+
+        var ids = first.GetProperty("reports").EnumerateArray().Concat(second.GetProperty("reports").EnumerateArray())
+            .Select(r => r.GetProperty("reportId").GetGuid()).ToList();
+        Assert.Equal(60, ids.Distinct().Count());
+        Assert.Equal(60, ids.Count);
+        Assert.Equal(JsonValueKind.Null, second.GetProperty("nextCursor").ValueKind);
     }
 
     [Fact]

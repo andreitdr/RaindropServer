@@ -41,7 +41,8 @@ public interface IMessageDeletionListener
 /// <summary>A message that is about to be deleted, and who is deleting it.</summary>
 /// <param name="Message">The message as it is now, its <see cref="TextMessageRecord.Content"/> still intact.</param>
 /// <param name="Channel">The channel it was posted in.</param>
-/// <param name="DeletedBy">The UUID of the member deleting it: the author, or a moderator.</param>
+/// <param name="DeletedBy">The UUID of the member deleting it: the author, or a moderator. <see cref="Guid.Empty"/>
+/// when no member did: it disappeared on time, or the server's owner deleted it from the dashboard.</param>
 /// <param name="DeletedAtUtc">When the deletion was requested.</param>
 public sealed record MessageDeletion(
     TextMessageRecord Message, ChannelRecord Channel, Guid DeletedBy, DateTime DeletedAtUtc);

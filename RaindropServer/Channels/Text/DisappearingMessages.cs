@@ -13,7 +13,7 @@ namespace RaindropServer.Channels.Text;
 /// <remarks>
 /// Only encrypted messages can disappear: deleted plaintext is archived for the server's owner, so
 /// <see cref="TextChannelService"/> refuses plaintext where the timer is on. Reports made about a message are
-/// kept: what a reporter revealed is theirs to give the moderators.
+/// kept: what a reporter revealed is theirs to give the administrators.
 /// </remarks>
 public sealed class DisappearingMessageService
 {

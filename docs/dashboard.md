@@ -2,7 +2,7 @@
 
 A web page for the server's owner: whether the server is up and what it is using, the machine (or
 container) it runs on, how many clients are connected and how many accounts it has — and a way to
-**recover a member's account** without the console. It lives in
+**recover a member's account** and **review reported messages** without the console. It lives in
 [`RaindropServer.Dashboard/`](../RaindropServer.Dashboard/), a module like the LiveKit one, so the
 library keeps knowing no transport.
 
@@ -81,11 +81,13 @@ certificate it would make the browser's warning impossible to click through.
 
 What the owner does through the page is written to the server's output as `dashboard: …` lines —
 setup, sign-ins and failed sign-ins (with the address), password changes, recovery codes issued and
-cancelled. Never a password or a code.
+cancelled, changes to roles, removals, invites and reports. Never a password, a code or what a reported message said.
 
 ## What it shows
 
-The page polls every 5 seconds. A background sampler (`DashboardSampler`) takes a reading every 5
+The page has two pages, chosen in its navigation: **Overview** (everything below) and **Reports**
+(`#reports`, with the number of open reports beside it; see [Reported messages](#reported-messages)).
+It polls every 5 seconds. A background sampler (`DashboardSampler`) takes a reading every 5
 seconds and keeps an hour of them, in memory, for the charts.
 
 | Card | Shows | From |
@@ -155,6 +157,25 @@ it has run, CPU used against its limit, memory against its limit, processes, and
 (`/proc/net/dev`, loopback excluded). "No limit" is said as such. The Docker socket is **not** mounted
 — it would give the server root on the host — so the image name and labels are not shown.
 
+## Reported messages
+
+The **Reports** page is the owner's view of the [reported messages](messages.md#reporting-an-encrypted-message),
+the page of the console's `reports`. It lists the **Open** or **Closed** reports a page at a time, newest
+reported first, each with the reporter's and author's usernames, where the message was, the reason and the
+revealed text. Direct messages' text is shown too, as the console does. Each report can be:
+
+- **resolved or dismissed**, with an optional note, or **reopened**;
+- **deleted** (the message itself, through `TextChannelService.DeleteFromConsoleAsync`);
+- its author **kicked or banned**, through the same removal as the
+  [removed members card](#removing-members-and-invites). **Kick** is offered only while the author is active
+  and nothing for one already removed, so a kick cannot replace a ban.
+
+None of delete, kick or ban closes the report; the card then offers **Mark resolved**. The page follows the
+5-second status poll: when the open count (`openReports` in `GET /api/status`, null when the database
+driver cannot count) changes, it reads the list again, but not while a note is being written. It uses
+`MessageReportService.ListFromConsoleAsync` and `ResolveFromConsoleAsync`, so no permission is checked.
+Changes are written to the audit log by report id, never with the text or the note.
+
 ## Recovering an account
 
 The page's face of the console's `reclaim` ([E2EE](e2ee.md#reclaiming-an-account)), for a member who
@@ -200,6 +221,9 @@ HTTP status for their kind (400, 401, 403 `cross_origin`, 404, 409, 429 `rate_li
 | `POST /api/roles` | session | `{ name, permissions?, position? }` → creates a role |
 | `PATCH /api/roles/{id}` | session | Any of `name`, `permissions`, `position`; an absent field is kept, an empty `permissions` list clears them |
 | `DELETE /api/roles/{id}` | session | Deletes the role and takes it from everyone |
+| `GET /api/reports?tab=open\|closed&before=` | session | `{ reports, nextCursor }`, a page of reports, newest reported first |
+| `POST /api/reports/{id}/status` | session | `{ status: "resolved" \| "dismissed" \| "open", note }` |
+| `DELETE /api/reports/{id}/message` | session | Deletes the reported message; it takes the report's id, so only reported messages can be reached |
 | `GET /api/bans` | session | Removals in force |
 | `POST /api/accounts/{id}/removal` | session | `{ kind: "kick" \| "ban", hours, reason }` → removes an active account (`hours` for a kick) |
 | `DELETE /api/accounts/{id}/removal` | session | Lets the account back in |
@@ -209,7 +233,8 @@ HTTP status for their kind (400, 401, 403 `cross_origin`, 404, 409, 429 `rate_li
 | `POST /api/accounts/{userId}/roles/{roleId}` | session | Gives the account the role |
 | `DELETE /api/accounts/{userId}/roles/{roleId}` | session | Takes it away |
 
-The role endpoints, like the rest, need a signed-in session and a same-origin request.
+The role and report endpoints, like the rest, need a signed-in session and a same-origin request. Kicking
+or banning a report's author uses `POST /api/accounts/{id}/removal`.
 
 ## Tests
 
@@ -220,5 +245,8 @@ whole dashboard over `TestServer` (the listener's port simulated by a startup fi
 what, nothing before sign-in, a forged origin refused, the counts matching what was registered, and
 issuing, listing and cancelling a recovery code that the server then accepts. `RoleTests.cs` has
 `DashboardRoleTests`: the role endpoints refuse without a sign-in or the dashboard's own origin, and the
-owner creates, edits, assigns and deletes a role through them. `DeviceAuthTests.cs` covers
+owner creates, edits, assigns and deletes a role through them. `DashboardTests.cs` also covers the reports
+over HTTP, paging, a forged origin, and the audit log never holding the text. `MessageReportTests.cs` has
+the administrator-only rules and `CountAsync` on every database, and `MessagePinTests.cs` the owner's
+deletion from outside an account. `DeviceAuthTests.cs` covers
 issuing by account id, listing, cancelling and lapsing against real `CompleteAuth` redemptions.

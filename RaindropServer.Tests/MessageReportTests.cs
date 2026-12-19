@@ -68,6 +68,10 @@ public class MessageReportStoreTests
         Assert.Equal(when, found.ResolvedAtUtc);
         Assert.Equal("fine", found.ResolutionNote);
 
+        // Counted by status. Other tests share the database, so only what this one changes is compared.
+        var openBefore = await store.CountAsync(ReportStatus.Open, default);
+        var dismissedBefore = await store.CountAsync(ReportStatus.Dismissed, default);
+
         // Reopened, it forgets all three.
         Assert.True(await store.SetStatusAsync(closed.ReportId, ReportStatus.Open, null, null, null, default));
         var reopened = (await store.FindAsync(closed.ReportId, default))!;
@@ -75,6 +79,8 @@ public class MessageReportStoreTests
         Assert.Null(reopened.ResolvedBy);
         Assert.Null(reopened.ResolvedAtUtc);
         Assert.Null(reopened.ResolutionNote);
+        Assert.Equal(openBefore + 1, await store.CountAsync(ReportStatus.Open, default));
+        Assert.Equal(dismissedBefore - 1, await store.CountAsync(ReportStatus.Dismissed, default));
         Assert.Null(await store.FindAsync(Guid.NewGuid(), default));
     }
 
@@ -84,7 +90,7 @@ public class MessageReportStoreTests
 }
 
 /// <summary>
-/// Reviewing reports: who may list and close them (the members sent them as they are made), direct channels'
+/// Reviewing reports: who may list and close them (administrators, who are sent them as they are made), direct channels'
 /// included, and what closing one tells the others.
 /// </summary>
 public class MessageReportServiceTests
@@ -127,23 +133,26 @@ public class MessageReportServiceTests
     private static async Task<UserSession> MemberAsync(Setup setup) =>
         Sessions.For((await Sessions.ActiveUserAsync(setup.Users)).UserId);
 
-    private static async Task<UserSession> ModeratorAsync(Setup setup)
+    private static Task<UserSession> AdministratorAsync(Setup setup) => HolderAsync(setup, Permission.Administrator);
+
+    /// <summary>A member with a role of their own that grants <paramref name="permissions"/>.</summary>
+    private static async Task<UserSession> HolderAsync(Setup setup, Permission permissions)
     {
-        var moderator = await MemberAsync(setup);
-        var name = $"mod{Guid.NewGuid():N}"[..20];
+        var holder = await MemberAsync(setup);
+        var name = $"role{Guid.NewGuid():N}"[..20];
         var role = new RoleRecord
         {
             RoleId = Guid.NewGuid(),
             Name = name,
             NameNormalized = name,
-            Permissions = Permission.ManageMessages,
+            Permissions = permissions,
             Position = 1,
             Kind = RoleKind.Custom,
             CreatedAtUtc = DateTime.UtcNow
         };
         await setup.Roles.InsertAsync(role, default);
-        await setup.Roles.AssignAsync(new RoleAssignment(moderator.UserId, role.RoleId, DateTime.UtcNow, null), default);
-        return moderator;
+        await setup.Roles.AssignAsync(new RoleAssignment(holder.UserId, role.RoleId, DateTime.UtcNow, null), default);
+        return holder;
     }
 
     private static async Task<MessageReportRecord> ReportAsync(Setup setup, Guid channelId, DateTime? at = null)
@@ -156,19 +165,24 @@ public class MessageReportServiceTests
     private static async Task<string> CodeOf(Func<Task> act) => (await Assert.ThrowsAsync<ApiException>(act)).Code;
 
     [Fact]
-    public async Task Every_channel_needs_manage_messages_server_wide_one_channel_needs_it_there()
+    public async Task Every_channel_and_one_channel_need_administrator_and_manage_messages_is_not_enough()
     {
         var setup = await CreateAsync();
-        var (member, moderator) = (await MemberAsync(setup), await ModeratorAsync(setup));
+        var administrator = await AdministratorAsync(setup);
         var report = await ReportAsync(setup, setup.Channel.ChannelId);
 
-        Assert.Equal("missing_permission", await CodeOf(() =>
-            setup.Reports.ListAsync(member, new ListReportsRequest(Guid.Empty), default)));
-        Assert.Equal("missing_permission", await CodeOf(() =>
-            setup.Reports.ListAsync(member, new ListReportsRequest(setup.Channel.ChannelId), default)));
+        // Everything but administrator: deleting messages and removing people does not open reports.
+        var moderator = await HolderAsync(setup, Permission.ManageMessages | Permission.KickMembers | Permission.BanMembers);
+        foreach (var refused in new[] { await MemberAsync(setup), moderator })
+        {
+            Assert.Equal("missing_permission", await CodeOf(() =>
+                setup.Reports.ListAsync(refused, new ListReportsRequest(Guid.Empty), default)));
+            Assert.Equal("missing_permission", await CodeOf(() =>
+                setup.Reports.ListAsync(refused, new ListReportsRequest(setup.Channel.ChannelId), default)));
+        }
 
-        var everywhere = await setup.Reports.ListAsync(moderator, new ListReportsRequest(Guid.Empty), default);
-        var here = await setup.Reports.ListAsync(moderator, new ListReportsRequest(setup.Channel.ChannelId), default);
+        var everywhere = await setup.Reports.ListAsync(administrator, new ListReportsRequest(Guid.Empty), default);
+        var here = await setup.Reports.ListAsync(administrator, new ListReportsRequest(setup.Channel.ChannelId), default);
         Assert.Equal(report.ReportId, Assert.Single(everywhere.Reports).ReportId);
         Assert.Equal(report.ReportId, Assert.Single(here.Reports).ReportId);
         Assert.Equal(ReportStatus.Open, here.Reports[0].Status);
@@ -177,25 +191,25 @@ public class MessageReportServiceTests
     }
 
     [Fact]
-    public async Task A_direct_channels_reports_are_listed_server_wide_to_moderators_outside_it()
+    public async Task A_direct_channels_reports_are_listed_server_wide_to_administrators_outside_it()
     {
         var setup = await CreateAsync();
-        var (alice, bob, moderator) = (await MemberAsync(setup), await MemberAsync(setup), await ModeratorAsync(setup));
+        var (alice, bob, administrator) = (await MemberAsync(setup), await MemberAsync(setup), await AdministratorAsync(setup));
         var direct = await setup.Direct.OpenAsync(alice, bob.UserId, default);
         var report = await ReportAsync(setup, direct.ChannelId);
 
-        var listed = Assert.Single((await setup.Reports.ListAsync(moderator, new ListReportsRequest(Guid.Empty), default)).Reports);
+        var listed = Assert.Single((await setup.Reports.ListAsync(administrator, new ListReportsRequest(Guid.Empty), default)).Reports);
         Assert.Equal(report.ReportId, listed.ReportId);
         Assert.True(listed.Direct);
 
-        // Nobody can name the direct channel itself, its own members included.
+        // Nobody outside it can name the direct channel itself.
         Assert.Equal("channel_not_found", await CodeOf(() =>
-            setup.Reports.ListAsync(moderator, new ListReportsRequest(direct.ChannelId), default)));
+            setup.Reports.ListAsync(administrator, new ListReportsRequest(direct.ChannelId), default)));
         Assert.Equal("missing_permission", await CodeOf(() =>
             setup.Reports.ListAsync(alice, new ListReportsRequest(direct.ChannelId), default)));
 
-        // And the moderator may close it.
-        var closed = await setup.Reports.ResolveAsync(moderator,
+        // And the administrator may close it.
+        var closed = await setup.Reports.ResolveAsync(administrator,
             new ResolveReportRequest(report.ReportId, ReportStatus.Resolved), default);
         Assert.Equal(ReportStatus.Resolved, closed.Status);
         Assert.True(closed.Direct);
@@ -205,19 +219,19 @@ public class MessageReportServiceTests
     public async Task Filters_by_status_and_pages_without_repeating_or_skipping()
     {
         var setup = await CreateAsync();
-        var moderator = await ModeratorAsync(setup);
+        var administrator = await AdministratorAsync(setup);
         var at = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
         var reports = new List<MessageReportRecord>();
         for (var i = 0; i < 5; i++)
             reports.Add(await ReportAsync(setup, setup.Channel.ChannelId, i < 3 ? at : at.AddMinutes(i)));
 
-        await setup.Reports.ResolveAsync(moderator, new ResolveReportRequest(reports[0].ReportId, ReportStatus.Dismissed), default);
+        await setup.Reports.ResolveAsync(administrator, new ResolveReportRequest(reports[0].ReportId, ReportStatus.Dismissed), default);
 
         var seen = new List<MessageReportSummary>();
         string? cursor = null;
         do
         {
-            var page = await setup.Reports.ListAsync(moderator,
+            var page = await setup.Reports.ListAsync(administrator,
                 new ListReportsRequest(Guid.Empty, [ReportStatus.Open], cursor, 2), default);
             Assert.True(page.Reports.Count <= 2);
             seen.AddRange(page.Reports);
@@ -226,37 +240,38 @@ public class MessageReportServiceTests
 
         Assert.Equal(reports.Skip(1).Select(r => r.ReportId).Order(), seen.Select(r => r.ReportId).Order());
 
-        var closed = await setup.Reports.ListAsync(moderator,
+        var closed = await setup.Reports.ListAsync(administrator,
             new ListReportsRequest(Guid.Empty, [ReportStatus.Resolved, ReportStatus.Dismissed]), default);
         Assert.Equal(reports[0].ReportId, Assert.Single(closed.Reports).ReportId);
 
         Assert.Equal("invalid_cursor", await CodeOf(() =>
-            setup.Reports.ListAsync(moderator, new ListReportsRequest(Guid.Empty, Before: "nonsense"), default)));
+            setup.Reports.ListAsync(administrator, new ListReportsRequest(Guid.Empty, Before: "nonsense"), default)));
     }
 
     [Fact]
-    public async Task Resolving_dismissing_and_reopening_say_who_when_and_why_and_tell_the_moderators_once()
+    public async Task Resolving_dismissing_and_reopening_say_who_when_and_why_and_tell_the_administrators_once()
     {
         var setup = await CreateAsync();
-        var moderator = await ModeratorAsync(setup);
+        var administrator = await AdministratorAsync(setup);
         var report = await ReportAsync(setup, setup.Channel.ChannelId);
 
-        var resolved = await setup.Reports.ResolveAsync(moderator,
+        var resolved = await setup.Reports.ResolveAsync(administrator,
             new ResolveReportRequest(report.ReportId, ReportStatus.Resolved, "  removed the message  "), default);
         Assert.Equal(ReportStatus.Resolved, resolved.Status);
-        Assert.Equal(moderator.UserId, resolved.ResolvedBy);
+        Assert.Equal(administrator.UserId, resolved.ResolvedBy);
         Assert.NotNull(resolved.ResolvedAtUtc);
         Assert.Equal("removed the message", resolved.ResolutionNote);
 
         // The same again changes nothing and says nothing.
-        await setup.Reports.ResolveAsync(moderator,
+        await setup.Reports.ResolveAsync(administrator,
             new ResolveReportRequest(report.ReportId, ReportStatus.Resolved, "removed the message"), default);
         var updated = setup.Events.Published.Where(e => e.Type == MessageReportService.MessageReportUpdated).ToList();
         Assert.Single(updated);
-        Assert.True(await updated[0].Audience!(moderator.UserId, default));
+        Assert.True(await updated[0].Audience!(administrator.UserId, default));
         Assert.False(await updated[0].Audience!((await MemberAsync(setup)).UserId, default));
+        Assert.False(await updated[0].Audience!((await HolderAsync(setup, Permission.ManageMessages)).UserId, default));
 
-        var reopened = await setup.Reports.ResolveAsync(moderator,
+        var reopened = await setup.Reports.ResolveAsync(administrator,
             new ResolveReportRequest(report.ReportId, ReportStatus.Open, "ignored"), default);
         Assert.Equal(ReportStatus.Open, reopened.Status);
         Assert.Null(reopened.ResolvedBy);
@@ -275,18 +290,24 @@ public class MessageReportServiceTests
     public async Task Closing_refuses_what_it_cannot_do()
     {
         var setup = await CreateAsync();
-        var (member, moderator) = (await MemberAsync(setup), await ModeratorAsync(setup));
+        var (member, administrator) = (await MemberAsync(setup), await AdministratorAsync(setup));
         var report = await ReportAsync(setup, setup.Channel.ChannelId);
 
         Assert.Equal("invalid_report_status", await CodeOf(() =>
-            setup.Reports.ResolveAsync(moderator, new ResolveReportRequest(report.ReportId, null), default)));
+            setup.Reports.ResolveAsync(administrator, new ResolveReportRequest(report.ReportId, null), default)));
         Assert.Equal("invalid_reason", await CodeOf(() =>
-            setup.Reports.ResolveAsync(moderator,
+            setup.Reports.ResolveAsync(administrator,
                 new ResolveReportRequest(report.ReportId, ReportStatus.Resolved, new string('x', 501)), default)));
         Assert.Equal("report_not_found", await CodeOf(() =>
-            setup.Reports.ResolveAsync(moderator, new ResolveReportRequest(Guid.NewGuid(), ReportStatus.Resolved), default)));
+            setup.Reports.ResolveAsync(administrator, new ResolveReportRequest(Guid.NewGuid(), ReportStatus.Resolved), default)));
         Assert.Equal("missing_permission", await CodeOf(() =>
             setup.Reports.ResolveAsync(member, new ResolveReportRequest(report.ReportId, ReportStatus.Resolved), default)));
+        var moderator = await HolderAsync(setup, Permission.ManageMessages);
+        Assert.Equal("missing_permission", await CodeOf(() =>
+            setup.Reports.ResolveAsync(moderator, new ResolveReportRequest(report.ReportId, ReportStatus.Resolved), default)));
+        // Nor do they learn whether there is such a report.
+        Assert.Equal("missing_permission", await CodeOf(() =>
+            setup.Reports.ResolveAsync(moderator, new ResolveReportRequest(Guid.NewGuid(), ReportStatus.Resolved), default)));
         Assert.Empty(setup.Events.Published);
     }
 
@@ -294,15 +315,15 @@ public class MessageReportServiceTests
     public async Task A_deleted_channels_reports_are_still_listed_and_closed_server_wide()
     {
         var setup = await CreateAsync();
-        var moderator = await ModeratorAsync(setup);
+        var administrator = await AdministratorAsync(setup);
         var report = await ReportAsync(setup, setup.Channel.ChannelId);
         await setup.ChannelStore.DeleteAsync(setup.Channel.ChannelId, default);
 
-        var listed = Assert.Single((await setup.Reports.ListAsync(moderator, new ListReportsRequest(Guid.Empty), default)).Reports);
+        var listed = Assert.Single((await setup.Reports.ListAsync(administrator, new ListReportsRequest(Guid.Empty), default)).Reports);
         Assert.Equal(report.ReportId, listed.ReportId);
         Assert.False(listed.Direct);
 
-        var dismissed = await setup.Reports.ResolveAsync(moderator,
+        var dismissed = await setup.Reports.ResolveAsync(administrator,
             new ResolveReportRequest(report.ReportId, ReportStatus.Dismissed), default);
         Assert.Equal(ReportStatus.Dismissed, dismissed.Status);
     }

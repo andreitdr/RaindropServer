@@ -126,7 +126,7 @@ advertised only while `channels.allowDirectMessages` is on (the default). Code:
   post in them.
 - **Outside the layout.** A direct channel is in no category and has no position. `ArrangeChannels` refuses
   one (`invalid_direct`).
-- **Reports.** A report from a direct channel goes to holders of `manage_messages` server-wide, since nobody
+- **Reports.** A report from a direct channel goes to holders of `administrator`, as every report does, since nobody
   moderates the channel itself. The reporter chose to show them the text.
 - **What the server knows.** Who talks to whom, and when. Never what: the messages are end-to-end encrypted
   like any other.

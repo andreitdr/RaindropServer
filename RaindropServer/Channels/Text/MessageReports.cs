@@ -14,10 +14,10 @@ public enum ReportStatus
     /// <summary>Nobody has dealt with it yet.</summary>
     Open,
 
-    /// <summary>A moderator acted on it.</summary>
+    /// <summary>An administrator acted on it.</summary>
     Resolved,
 
-    /// <summary>A moderator decided it needed nothing.</summary>
+    /// <summary>An administrator decided it needed nothing.</summary>
     Dismissed
 }
 
@@ -40,14 +40,14 @@ public static class ReportStatusNames
     };
 }
 
-/// <summary>A reported message, as moderators see it.</summary>
+/// <summary>A reported message, as administrators see it.</summary>
 /// <param name="Body">
 /// The text the reporter revealed. Proven to be what the author's device wrote: its attestation
 /// verified against the device's registered key when the report was made.
 /// </param>
-/// <param name="ResolvedBy">Who closed it; null while open, or when the owner closed it at the console.</param>
+/// <param name="ResolvedBy">Who closed it; null while open, or when the owner closed it at the console or the dashboard.</param>
 /// <param name="ResolvedAtUtc">When it was closed; null while open.</param>
-/// <param name="ResolutionNote">What the moderator who closed it wrote.</param>
+/// <param name="ResolutionNote">What whoever closed it wrote.</param>
 public sealed record MessageReportRecord(
     Guid ReportId,
     Guid MessageId,
@@ -97,6 +97,10 @@ public interface IMessageReportStore
         Guid reportId, ReportStatus status, Guid? resolvedBy, DateTime? resolvedAtUtc, string? note,
         CancellationToken cancellationToken) =>
         throw new NotSupportedException("This database driver cannot change a report.");
+
+    /// <summary>How many reports are in <paramref name="status"/>. Refuses by default, so an older driver loads.</summary>
+    Task<long> CountAsync(ReportStatus status, CancellationToken cancellationToken) =>
+        throw new NotSupportedException("This database driver cannot count reports.");
 }
 
 /// <param name="MessageId">The encrypted message being reported.</param>
@@ -190,7 +194,7 @@ public sealed class MessageReportService
     private static readonly byte[] ContextWithFiles = "raindrop/message-attestation/v2\n"u8.ToArray();
     private const int MaximumReasonLength = 500;
 
-    /// <summary>Sent to members with <c>manage_messages</c> in the channel when a message is reported.</summary>
+    /// <summary>Sent to administrators when a message is reported, whichever channel it was in.</summary>
     public const string MessageReported = "message.reported";
 
     /// <summary>Sent to the same members when a report is resolved, dismissed or reopened.</summary>
@@ -284,32 +288,34 @@ public sealed class MessageReportService
         await _reports.AddAsync(report, cancellationToken);
 
         var summary = ToSummary(report, access.Channel.IsDirect);
-        await _events.PublishAsync(MessageReported, summary, ModeratorsOf(access.Channel));
+        await _events.PublishAsync(MessageReported, summary, Administrators);
         return summary;
     }
 
     /// <summary>
-    /// One page of reports, newest reported first. A channel's needs <c>manage_messages</c> there; every
-    /// channel's, direct channels' included, needs it server-wide — those are the members sent a direct
-    /// channel's reports as they are made.
+    /// One page of reports, newest reported first: one channel's, or every channel's, direct channels'
+    /// included. Needs <c>administrator</c>: those are the members sent reports as they are made.
     /// </summary>
     public async Task<ListReportsResponse> ListAsync(
         UserSession session, ListReportsRequest request, CancellationToken cancellationToken)
     {
-        Guid? channelId = null;
+        (await _permissions.GetAsync(session.UserId, null, cancellationToken))
+            .Require(Permission.Administrator, "review reported messages");
 
-        if (request.ChannelId == Guid.Empty)
-        {
-            (await _permissions.GetAsync(session.UserId, null, cancellationToken))
-                .Require(Permission.ManageMessages, "review reported messages");
-        }
-        else
-        {
-            var access = await _channels.ResolveAsync(session.UserId, request.ChannelId, ChannelType.Text, cancellationToken);
-            access.Permissions.Require(Permission.ManageMessages, "review reported messages here");
-            channelId = access.Channel.ChannelId;
-        }
+        // A channel they cannot see (somebody else's direct one) is not found, as everywhere.
+        if (request.ChannelId != Guid.Empty)
+            await _channels.ResolveAsync(session.UserId, request.ChannelId, ChannelType.Text, cancellationToken);
 
+        return await ListFromConsoleAsync(request, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="ListAsync"/> for the owner at the console or the dashboard: no permission is checked.
+    /// </summary>
+    public async Task<ListReportsResponse> ListFromConsoleAsync(
+        ListReportsRequest request, CancellationToken cancellationToken)
+    {
+        Guid? channelId = request.ChannelId == Guid.Empty ? null : request.ChannelId;
         var limit = _options.PageSize(request.Limit);
         var statuses = request.Statuses?.Distinct().ToList() ?? [];
 
@@ -330,8 +336,8 @@ public sealed class MessageReportService
     }
 
     /// <summary>
-    /// Resolves, dismisses or reopens a report. Needs <c>manage_messages</c> where its message was, or
-    /// server-wide for a direct channel's or a deleted channel's: whoever was sent the report may close it.
+    /// Resolves, dismisses or reopens a report. Needs <c>administrator</c>: whoever was sent the report may
+    /// close it.
     /// </summary>
     public Task<MessageReportSummary> ResolveAsync(
         UserSession session, ResolveReportRequest request, CancellationToken cancellationToken) =>
@@ -339,7 +345,7 @@ public sealed class MessageReportService
 
     /// <summary>
     /// <see cref="ResolveAsync(UserSession, ResolveReportRequest, CancellationToken)"/> for the owner at the
-    /// console: no permission is checked, and nobody is recorded as having closed it.
+    /// console or the dashboard: no permission is checked, and nobody is recorded as having closed it.
     /// </summary>
     public Task<MessageReportSummary> ResolveFromConsoleAsync(
         ResolveReportRequest request, CancellationToken cancellationToken) =>
@@ -348,6 +354,11 @@ public sealed class MessageReportService
     private async Task<MessageReportSummary> ResolveAsync(
         Guid? callerId, ResolveReportRequest request, CancellationToken cancellationToken)
     {
+        // First, so a member who may not review reports learns nothing about which ones there are.
+        if (callerId is { } caller)
+            (await _permissions.GetAsync(caller, null, cancellationToken))
+                .Require(Permission.Administrator, "close reports");
+
         if (request.Status is not { } status)
             throw ApiException.BadRequest("invalid_report_status", "A report is resolved, dismissed or opened again.");
 
@@ -360,8 +371,6 @@ public sealed class MessageReportService
             throw ReportNotFound(request.ReportId);
 
         var channel = await _channels.FindAsync(report.ChannelId, cancellationToken);
-        if (callerId is { } caller && !await IsModeratorAsync(caller, channel, cancellationToken))
-            throw ApiException.Forbidden("missing_permission", "You need manage_messages to close that report.");
 
         if (report.Status == status && (status == ReportStatus.Open || report.ResolutionNote == note))
             return ToSummary(report, channel?.IsDirect ?? false);
@@ -375,7 +384,7 @@ public sealed class MessageReportService
             throw ReportNotFound(request.ReportId);
 
         var summary = ToSummary(changed, channel?.IsDirect ?? false);
-        await _events.PublishAsync(MessageReportUpdated, summary, ModeratorsOf(channel));
+        await _events.PublishAsync(MessageReportUpdated, summary, Administrators);
         return summary;
     }
 
@@ -468,19 +477,11 @@ public sealed class MessageReportService
     }
 
     /// <summary>
-    /// Those who moderate <paramref name="channel"/>; for a direct channel, which nobody moderates, those who
-    /// moderate messages server-wide. The reporter chose to show them the text.
+    /// Those who review reports, asked server-wide: a direct channel grants its permissions to nobody outside
+    /// it, administrators included, and the reporter chose to show them the text.
     /// </summary>
-    /// <remarks>
-    /// A channel that has since been deleted (null) is treated like a direct one: its reports are kept, and
-    /// those who moderate server-wide still review them.
-    /// </remarks>
-    private EventAudience ModeratorsOf(ChannelRecord? channel) =>
-        (userId, cancellationToken) => IsModeratorAsync(userId, channel, cancellationToken);
-
-    private async ValueTask<bool> IsModeratorAsync(Guid userId, ChannelRecord? channel, CancellationToken cancellationToken) =>
-        (await _permissions.GetAsync(userId, channel is null || channel.IsDirect ? null : channel, cancellationToken))
-        .Allows(Permission.ManageMessages);
+    private async ValueTask<bool> Administrators(Guid userId, CancellationToken cancellationToken) =>
+        (await _permissions.GetAsync(userId, null, cancellationToken)).Allows(Permission.Administrator);
 
     private static MessageReportSummary ToSummary(MessageReportRecord r, bool direct) => new(
         r.ReportId, r.MessageId, r.ChannelId, r.AuthorId, r.SenderDeviceId, r.ReporterId, r.Body, r.Reason,

@@ -300,12 +300,7 @@ public sealed class TextChannelService
     public async Task<ChannelMessage> DeleteAsync(
         UserSession session, DeleteMessageRequest request, CancellationToken cancellationToken)
     {
-        var message = request.MessageId == Guid.Empty
-            ? null
-            : await _messages.FindByIdAsync(request.MessageId, cancellationToken);
-
-        if (message is null)
-            throw ApiException.NotFound("message_not_found", $"There is no message {request.MessageId} on this server.");
+        var message = await RequireMessageAsync(request.MessageId, cancellationToken);
 
         // Resolving the channel is also the permission check, and answers 404 for a channel the
         // caller cannot see — so a message in one cannot be probed for either.
@@ -314,6 +309,29 @@ public sealed class TextChannelService
         if (message.AuthorId != session.UserId)
             access.Permissions.Require(Permission.ManageMessages, "delete other members' messages here");
 
+        return await DeleteCoreAsync(message, access.Channel, session.UserId, cancellationToken);
+    }
+
+    /// <summary>
+    /// <see cref="DeleteAsync"/> for the server's owner at the dashboard: no permission is checked and nobody
+    /// is recorded as having deleted it. Nobody manages a direct channel, so its messages stay their
+    /// author's to delete.
+    /// </summary>
+    public async Task<ChannelMessage> DeleteFromConsoleAsync(Guid messageId, CancellationToken cancellationToken)
+    {
+        var message = await RequireMessageAsync(messageId, cancellationToken);
+        var channel = await _channels.FindAsync(message.ChannelId, cancellationToken)
+                      ?? throw MessageNotFound(messageId);
+
+        if (channel.IsDirect)
+            throw ApiException.Forbidden("missing_permission", "Only its author can delete a direct message.");
+
+        return await DeleteCoreAsync(message, channel, null, cancellationToken);
+    }
+
+    private async Task<ChannelMessage> DeleteCoreAsync(
+        TextMessageRecord message, ChannelRecord channel, Guid? deletedBy, CancellationToken cancellationToken)
+    {
         // Deleting an already-deleted message is not an error: the caller wanted it gone, and it is.
         if (message.IsDeleted)
             return ToContract(message);
@@ -322,20 +340,27 @@ public sealed class TextChannelService
 
         // Before the text goes, while it can still be read. Not swallowed on failure, unlike other
         // listeners: see IMessageDeletionListener.
-        var deletion = new MessageDeletion(message, access.Channel, session.UserId, deletedAt);
+        var deletion = new MessageDeletion(message, channel, deletedBy ?? Guid.Empty, deletedAt);
         foreach (var listener in _deletionListeners)
             await listener.OnMessageDeletingAsync(deletion, cancellationToken);
 
-        var deleted = message.AsDeleted(session.UserId, deletedAt);
+        var deleted = message.AsDeleted(deletedBy, deletedAt);
         await _messages.UpdateAsync(deleted, cancellationToken);
 
         var tombstone = ToContract(deleted);
-        await _events.PublishAsync(ServerEventTypes.MessageDeleted, tombstone, _channels.AudienceFor(access.Channel));
+        await _events.PublishAsync(ServerEventTypes.MessageDeleted, tombstone, _channels.AudienceFor(channel));
 
         return tombstone;
     }
 
     // ── Helpers ──────────────────────────────────────────────────────────────
+
+    private async Task<TextMessageRecord> RequireMessageAsync(Guid messageId, CancellationToken cancellationToken) =>
+        (messageId == Guid.Empty ? null : await _messages.FindByIdAsync(messageId, cancellationToken))
+        ?? throw MessageNotFound(messageId);
+
+    private static ApiException MessageNotFound(Guid messageId) =>
+        ApiException.NotFound("message_not_found", $"There is no message {messageId} on this server.");
 
     private string ValidateContent(string? content)
     {

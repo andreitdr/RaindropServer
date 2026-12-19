@@ -33,7 +33,7 @@ name, not as that number (see [Storage](#storage)). The permissions today:
 | `Speak` | `speak` | Talk in voice channels (without it, a member joins as a listener) |
 | `Video` | `video` | Turn their camera on in voice channels. Separate from `speak`, so a member can be heard without being seen; the media server refuses their camera without it |
 | `ScreenShare` | `screen_share` | Share a screen or a window in voice channels. Separate from `video`; the media server refuses their share without it, and a window's sound additionally needs them to be able to speak |
-| `ManageMessages` | `manage_messages` | Delete other members' messages, pin and unpin messages, and review reports: list them, and resolve, dismiss or reopen them (server-wide for reports of direct and deleted channels) |
+| `ManageMessages` | `manage_messages` | Delete other members' messages, and pin and unpin messages. Reviewing reports needs `administrator` |
 | `MuteMembers` | `mute_members` | Mute other members in voice channels, for everyone — checked server-wide, never per channel |
 | `CreateChannels` | `create_channels` | Create new channels on this server |
 | `RenameChannels` | `rename_channels` | Rename channels, set their topics, and arrange them in order and in categories |
@@ -42,7 +42,7 @@ name, not as that number (see [Storage](#storage)). The permissions today:
 | `KickMembers` | `kick_members` | Kick a member off the server for a while, and lift a kick (category `moderation`). Not a default member permission. See [Members](members.md#removing-members-kick-and-ban) |
 | `BanMembers` | `ban_members` | Ban a member from the server until someone lifts it, and lift a ban (`moderation`). Not a default member permission |
 | `CreateInvites` | `create_invites` | Make, list and withdraw [invites](members.md#invites) (`administration`). Not a default member permission |
-| `Administrator` | `administrator` | Every permission, including ones added later |
+| `Administrator` | `administrator` | Every permission, including ones added later. Also what it takes to review reported messages (list, resolve, dismiss, reopen), server-wide |
 
 Two conventions hold everywhere in the codebase:
 

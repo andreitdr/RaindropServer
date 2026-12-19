@@ -129,7 +129,7 @@ add columns to existing tables (`disappear_after_seconds` on `raindrop_channels`
 
 `CreateDeviceStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
-`NotSupportedException`, so a third-party driver written before end-to-end encryption still loads; it
+`NotSupportedException` (as do `IMessageReportStore.CountAsync` and the other report methods added since), so a third-party driver written before end-to-end encryption still loads; it
 fails only when those stores are used. `RelationalDatabaseDriver` implements both, so a driver deriving
 from it needs only their `CREATE TABLE` statements added to its DDL. The commit log's primary key
 `(channel_id, epoch)` is load-bearing: it is what refuses a second commit for an epoch.

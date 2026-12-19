@@ -129,6 +129,17 @@ internal sealed class RelationalMessageReportStore : RelationalStore, IMessageRe
             },
             cancellationToken) > 0;
 
+    public async Task<long> CountAsync(ReportStatus status, CancellationToken cancellationToken)
+    {
+        await using var connection = await OpenAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+
+        command.CommandText = $"SELECT COUNT(*) FROM {Table} WHERE status = @status";
+        AddValue(command, "@status", ReportStatusNames.Of(status));
+
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
     private MessageReportRecord Read(DbDataReader reader) => new(
         Guid.Parse(reader.GetString(0)),
         Guid.Parse(reader.GetString(1)),

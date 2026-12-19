@@ -25,6 +25,7 @@ internal sealed class DashboardRoutes(
     DashboardRecovery recovery,
     DashboardRoles roles,
     DashboardModeration moderation,
+    DashboardReports reports,
     DashboardOptions options) : IRouteContributor
 {
     /// <summary>The cookie a signed-in browser holds. <c>__Host-</c>: https only, this host only, path /.</summary>
@@ -172,6 +173,19 @@ internal sealed class DashboardRoutes(
 
         Owner(app.MapDelete("/api/invites/{inviteId:guid}", async (Guid inviteId, HttpContext context, CancellationToken cancellationToken) =>
             Results.Ok(new { changed = await moderation.RevokeInviteAsync(inviteId, Session(context).Username, cancellationToken) })));
+
+        // ── Reported messages ──
+        Owner(app.MapGet("/api/reports", async (string? tab, string? before, CancellationToken cancellationToken) =>
+            Results.Ok(await reports.ListAsync(tab, before, cancellationToken))));
+
+        Owner(app.MapPost("/api/reports/{reportId:guid}/status", async (Guid reportId, DashboardReportStatus request, HttpContext context, CancellationToken cancellationToken) =>
+            Results.Ok(await reports.SetStatusAsync(reportId, request, Session(context).Username, cancellationToken))));
+
+        Owner(app.MapDelete("/api/reports/{reportId:guid}/message", async (Guid reportId, HttpContext context, CancellationToken cancellationToken) =>
+        {
+            await reports.DeleteMessageAsync(reportId, Session(context).Username, cancellationToken);
+            return Results.NoContent();
+        }));
     }
 
     // ── Filters ──────────────────────────────────────────────────────────────

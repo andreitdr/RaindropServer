@@ -119,7 +119,7 @@ A message that carries files is attested under `raindrop/message-attestation/v2`
 of its ciphertext's SHA-256. A report of such a message sends `attachments: [{attachmentId,
 ciphertextSha256}]`; the server verifies the v2 signature **and** that those are the files stored with
 the message, so a reporter cannot pair the author's words with a different file. See
-[Messages](messages.md#reporting-an-encrypted-message). Showing moderators the reported files
+[Messages](messages.md#reporting-an-encrypted-message). Showing administrators the reported files
 themselves, by revealing their keys, is not implemented yet.
 
 ## Attachment API

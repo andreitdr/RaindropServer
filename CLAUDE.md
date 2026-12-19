@@ -87,10 +87,10 @@ They cover:
 - message updates (`MessageUpdateTests.cs`): sending, limits, deletion with the message, listing, reporting
   an edit and history paging by size
 - reports (`MessageReportTests.cs`): the store on every database, the service rules with the real
-  `RolePermissionResolver` (direct and deleted-channel reports included), migration from before 10 and gRPC end to end
+  `RolePermissionResolver` (administrator only, direct and deleted-channel reports included, `CountAsync`), migration from before 10 and gRPC end to end
 - typing (`TypingTests.cs`): who may say it, who hears it, the one-per-second limit and the gRPC event
 - pinned messages (`MessagePinTests.cs`): who may pin, the limit of 50, unpinning with the message or its
-  channel, and the `pins.updated` event
+  channel, the `pins.updated` event and the owner's deletion from outside an account
 - disappearing messages (`DisappearingMessageTests.cs`): the store on every database, the service rules (allowed
   times, `manage_messages` or, in a direct channel, either member, plaintext refused while a timer is on), the
   sweep and its listeners, and gRPC end to end
@@ -244,7 +244,9 @@ xUnit suites), built against the sibling RaindropProto checkout:
   setup code printed at start; in-memory cookie sessions. The page is plain HTML/JS embedded in the
   assembly, under a strict CSP. Host metrics are per OS (`/proc`, Mach/`sysctl` and Win32 P/Invoke),
   container metrics read the cgroup. It also manages roles (`DashboardRoles`: list, edit permissions,
-  create, delete, give and take away), each change written to its audit log. Idle unless `dashboard.enabled`.
+  create, delete, give and take away), each change written to its audit log. A second page, Reports (`#reports`,
+  `DashboardReports`), lists, resolves, dismisses and reopens reported messages, deletes the message and kicks or
+  bans its author; `GET /api/status` carries `openReports`. Idle unless `dashboard.enabled`.
 - **PushGateway** (`PushGateway/`) — a small, stateless ASP.NET Core service that the **app publisher**
   runs, never a server owner ([`docs/push-gateway.md`](docs/push-gateway.md)). It holds the APNs `.p8`
   key and the Firebase service account, which cannot be given to every owner. A phone registers its
@@ -462,14 +464,17 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   channel, client message id, time, type and body, inside the encrypted payload); a reporter reveals
   the text and the attestation, the server verifies it against the sending device's key and stores
   it in `raindrop_message_reports` — the only encrypted-message text the server ever holds — and
-  sends `message.reported` to channel moderators (`manage_messages`; server-wide for a direct or deleted
-  channel's). Review (capability `moderation.reports.v1`, `ServerIdentity.ReportsCapability`): a report has a
+  sends `message.reported` to administrators (`administrator`, checked server-wide whatever the channel). Review (capability `moderation.reports.v1`, `ServerIdentity.ReportsCapability`): a report has a
   `ReportStatus` (stored as `open`/`resolved`/`dismissed`), `ListAsync` pages by `MessageCursor` over
   `(reported_at, report_id)` — server-wide with no channel, else per channel — and `ResolveAsync` closes or
   reopens it, sending `message.report_updated` (nothing if the status is unchanged); report times are cut to
-  the microsecond with `MessageClock.Now`. `IMessageReportStore.ListAsync`, `FindAsync` and `SetStatusAsync` have
-  refusing defaults. Console: `reports [all]`, `report-resolve`, `report-dismiss`
-  (`ResolveFromConsoleAsync`: no permission check, `resolved_by` null). Migration 0010; `ResolveReport` is in
+  the microsecond with `MessageClock.Now`. `ListAsync`, `FindAsync`, `SetStatusAsync` and `CountAsync(ReportStatus)` of `IMessageReportStore` have
+  refusing defaults. `ListReports` and `ResolveReport` need `Administrator` (the owner included), not
+  `ManageMessages`; `ListReports` with a channel also needs the caller to see it, and `ResolveReport` checks
+  the permission first. `ListFromConsoleAsync` lists with no check (the dashboard). Console: `reports [all]`, `report-resolve`, `report-dismiss`
+  (`ResolveFromConsoleAsync`: no permission check, `resolved_by` null). `TextChannelService.DeleteFromConsoleAsync`
+  deletes any message but a direct channel's for the owner (same listeners and `message.deleted`;
+  `MessageDeletion.DeletedBy` is `Guid.Empty`, `deleted_by` null). Migration 0010; `ResolveReport` is in
   the `changes` rate-limit class. A message with
   files is attested under `raindrop/message-attestation/v2`, which also signs each file's id and ciphertext
   hash; the server checks those against the files stored with the message.
@@ -760,7 +765,7 @@ Opening needs `SendMessages` and the switch on, and the target must be an active
 leave out everybody else, the owner too. `BlockMember`, `UnblockMember` and `ListBlocked` keep
 `raindrop_member_blocks` (migration 0007); a block works both ways, is silent, and sends the pair
 `channel.updated` so their composers follow. `ArrangeChannels` refuses a direct channel (`invalid_direct`), and a
-report from one goes to holders of `ManageMessages` server-wide. A push for one has `"direct": true`. The
+report from one goes to administrators, as every report does. A push for one has `"direct": true`. The
 three new calls use the `changes` rate-limit class. Turning the switch off keeps existing channels readable, but
 closed to posting.
 
@@ -805,7 +810,8 @@ Who may delete what — two independent rules:
 
 - **Anyone may always delete their own message.** No permission is involved (not `ManageMessages`, not
   `SendMessages`); they only need to be able to see the channel.
-- Deleting **someone else's** needs `ManageMessages` in that channel.
+- Deleting **someone else's** needs `ManageMessages` in that channel (the owner's dashboard uses
+  `DeleteFromConsoleAsync`).
 
 History is paged backwards, newest page first, through an opaque cursor. The cursor is a
 `(sent_at, message_id)` pair rather than a timestamp alone, because two messages can share a

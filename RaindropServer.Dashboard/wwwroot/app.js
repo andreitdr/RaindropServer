@@ -12,6 +12,7 @@ let lastOk = 0;
 let recoveryState = { query: "", found: null, issued: null, error: "", pending: [] };
 let moderationState = { bans: [], invites: [], created: null, error: "" };
 let rolesState = freshRolesState();
+let reportsState = freshReportsState();
 
 // ── DOM helpers ───────────────────────────────────────────────────────────────
 
@@ -210,6 +211,7 @@ function showDashboard(username) {
   recoveryState = { query: "", found: null, issued: null, error: "", pending: [] };
   moderationState = { bans: [], invites: [], created: null, error: "" };
   rolesState = freshRolesState();
+  reportsState = freshReportsState();
 
   view.status = h("span", { class: "status" }, h("span", { class: "dot", "aria-hidden": "true" }), h("span", { text: "Connecting" }));
   view.version = h("span", { class: "muted" });
@@ -231,12 +233,20 @@ function showDashboard(username) {
     h("span", { class: "who", text: `Signed in as ${username}` }),
     h("button", { type: "button", text: "Sign out", onclick: signOut }));
 
-  show(header, view.banner,
+  view.reportsCount = h("span", { class: "count", hidden: true });
+  view.overviewLink = h("a", { href: "#overview", text: "Overview" });
+  view.reportsLink = h("a", { href: "#reports" }, "Reports", view.reportsCount);
+  const nav = h("nav", { class: "nav", "aria-label": "Dashboard" }, view.overviewLink, view.reportsLink);
+
+  view.overview = h("div", {}, view.banner,
     h("div", { class: "grid" }, view.process, view.environment, view.clients, view.accounts, view.server, view.storage),
     h("h2", { class: "section-title", text: "Members" }),
     h("div", { class: "grid" }, view.roles, view.recovery, view.moderation),
     h("h2", { class: "section-title", text: "This dashboard" }),
     h("div", { class: "grid" }, view.settings));
+  view.reports = h("section", { class: "reports" });
+
+  show(header, nav, view.overview, view.reports);
 
   renderRecovery();
   renderRoles();
@@ -246,6 +256,23 @@ function showDashboard(username) {
   loadPending();
   loadRoles();
   loadModeration();
+  route();
+}
+
+// Which of the two pages the address names; anything unknown is the overview.
+function onReports() {
+  return location.hash === "#reports";
+}
+
+function route() {
+  const reports = onReports();
+  view.overview.hidden = reports;
+  view.reports.hidden = !reports;
+  for (const [link, current] of [[view.overviewLink, !reports], [view.reportsLink, reports]]) {
+    if (current) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  if (reports) loadReports();
 }
 
 async function signOut() {
@@ -298,6 +325,7 @@ function render(st) {
   renderAccounts(st.accounts);
   renderServer(st.server);
   renderStorage(st.storage);
+  followOpenReports(st.openReports);
 }
 
 // ── Cards ─────────────────────────────────────────────────────────────────────
@@ -594,16 +622,28 @@ function foundAccount(a) {
         : h("span", { class: "chip", text: name });
     })) : null,
     issued ? issuedCode(issued) : h("div", { style: "margin-top:14px" }, issue, confirm),
-    a.state === "active" ? removalControls(a) : null);
+    a.state === "active" ? removalControls(a, {
+      done: async () => {
+        recoveryState.found = null;
+        renderRecovery();
+      },
+      failed: (error) => {
+        recoveryState.error = error.message;
+        renderRecovery();
+      },
+    }) : null);
 }
 
-// Kick (for a while) or ban (until lifted) the account found above. An owner cannot be removed; the
-// server says so if this is one.
-function removalControls(a) {
-  const hours = h("select", { "aria-label": "How long" },
+// Kick (for a while) or ban (until lifted) an account: the one found above, or a report's author. An owner
+// cannot be removed; the server says so if this is one. Only somebody still here can be kicked: kicking an
+// account that is banned would replace the ban. `draft` keeps what was chosen when the caller draws this again.
+function removalControls(a, { done, failed, mayKick = true, draft = { hours: "1", reason: "" } }) {
+  const hours = h("select", { "aria-label": "How long", onchange: () => { draft.hours = hours.value; } },
     [["1", "1 hour"], ["24", "1 day"], ["168", "7 days"], ["720", "30 days"]].map(([value, label]) =>
       h("option", { value, text: label })));
-  const reason = h("input", { type: "text", placeholder: "Reason (only moderators see it)", maxlength: "500" });
+  hours.value = draft.hours;
+  const reason = h("input", { type: "text", placeholder: "Reason (only moderators see it)", maxlength: "500",
+    "aria-label": "Reason", value: draft.reason, oninput: () => { draft.reason = reason.value; } });
 
   const remove = async (kind, button) => {
     const verb = kind === "kick" ? `Remove ${a.username} for ${hours.selectedOptions[0].text}` : `Ban ${a.username} until you lift it`;
@@ -612,19 +652,19 @@ function removalControls(a) {
     try {
       await api("POST", `/api/accounts/${a.userId}/removal`,
         { kind, hours: kind === "kick" ? Number(hours.value) : null, reason: reason.value.trim() || null });
-      recoveryState.found = null;
+      await done(kind);
     } catch (error) {
-      recoveryState.error = error.message;
+      button.disabled = false;
+      failed(error);
     }
-    renderRecovery();
     await loadModeration();
   };
 
   return h("div", { class: "removal" },
     h("h3", { class: "section-title", text: "Remove from the server" }),
-    h("div", { class: "row" }, hours, reason),
+    h("div", { class: "row" }, mayKick ? hours : null, reason),
     h("div", { class: "row", style: "margin-top:8px" },
-      h("button", { class: "danger", type: "button", text: "Kick", onclick: (event) => remove("kick", event.target) }),
+      mayKick ? h("button", { class: "danger", type: "button", text: "Kick", onclick: (event) => remove("kick", event.target) }) : null,
       h("button", { class: "danger", type: "button", text: "Ban", onclick: (event) => remove("ban", event.target) })));
 }
 
@@ -984,6 +1024,222 @@ function roleMembers(e) {
     message);
 }
 
+// ── Reported messages ─────────────────────────────────────────────────────────
+// A page of its own (#reports). A report's text was end-to-end encrypted until a member revealed it, and may
+// say anything at all: like every other value here it is only ever set as text.
+
+function freshReportsState() {
+  return {
+    tab: "open",
+    reports: null, // null until read
+    cursor: null,
+    error: "",
+    // What is being filled in: { id, kind: "resolved" | "dismissed" | "remove", note, draft }, or null.
+    form: null,
+    // What was done about a report's message or author, by report id: the report itself is still open.
+    acted: new Map(),
+    // The open count last heard of, to tell when somebody else changed something.
+    open: undefined,
+    changed: false,
+    read: 0,
+  };
+}
+
+const NOTE_LIMIT = 500;
+
+async function loadReports(more) {
+  const r = reportsState;
+  const read = ++r.read;
+  r.changed = false;
+  renderReports();
+  try {
+    const before = more && r.cursor ? `&before=${encodeURIComponent(r.cursor)}` : "";
+    const page = await api("GET", `/api/reports?tab=${r.tab}${before}`);
+    if (read !== r.read || r !== reportsState) return; // another tab or a newer read since
+    const known = more ? r.reports ?? [] : [];
+    const ids = new Set(known.map((report) => report.reportId));
+    r.reports = known.concat(page.reports.filter((report) => !ids.has(report.reportId)));
+    r.cursor = page.nextCursor;
+    r.error = "";
+  } catch (error) {
+    if (read !== r.read || r !== reportsState) return;
+    r.error = error.message;
+  }
+  renderReports();
+}
+
+// Every status poll says how many reports are open. A change made elsewhere (a new report, or an administrator
+// closing one in Raindrop) reads the list again, but never while a note is being written.
+function followOpenReports(open) {
+  const r = reportsState;
+  view.reportsCount.hidden = !open;
+  view.reportsCount.textContent = open ? count(open) : "";
+  view.reportsCount.setAttribute("aria-label", `${open ?? 0} open`);
+
+  const changed = r.open !== undefined && r.open !== open;
+  r.open = open;
+  if (changed) r.changed = true;
+  if (r.changed && onReports() && !r.form) loadReports();
+}
+
+function closeReportForm() {
+  reportsState.form = null;
+  if (reportsState.changed) loadReports();
+  else renderReports();
+}
+
+function openReportForm(report, kind) {
+  reportsState.error = "";
+  reportsState.form = { id: report.reportId, kind, note: "", draft: { hours: "1", reason: "" } };
+  renderReports();
+  view.reports.querySelector(".report-form input, .report-form textarea")?.focus();
+}
+
+async function setReportStatus(report, status, note) {
+  const r = reportsState;
+  r.error = "";
+  try {
+    const updated = await api("POST", `/api/reports/${report.reportId}/status`, { status, note: note?.trim() || null });
+    // Counted here, so the next poll does not mistake our own change for somebody else's.
+    if (typeof r.open === "number") r.open += Number(updated.status === "open") - Number(report.status === "open");
+    const stays = (updated.status === "open") === (r.tab === "open");
+    r.reports = stays
+      ? r.reports.map((other) => (other.reportId === updated.reportId ? updated : other))
+      : r.reports.filter((other) => other.reportId !== updated.reportId);
+    r.acted.delete(report.reportId);
+    if (r.form?.id === report.reportId) r.form = null;
+  } catch (error) {
+    r.error = error.message;
+  }
+  if (r.changed && !r.form) await loadReports();
+  else renderReports();
+}
+
+async function deleteReported(report) {
+  if (!window.confirm("Delete this message for everyone? It was end-to-end encrypted, so the server keeps no copy apart from this report.")) return;
+  const r = reportsState;
+  r.error = "";
+  try {
+    await api("DELETE", `/api/reports/${report.reportId}/message`);
+    r.reports = r.reports.map((other) => (other.reportId === report.reportId ? { ...other, canDelete: false } : other));
+    r.acted.set(report.reportId, "The message is deleted.");
+  } catch (error) {
+    r.error = error.message;
+  }
+  renderReports();
+}
+
+function renderReports() {
+  const r = reportsState;
+  const tab = (name, label) => h("button", { type: "button", "aria-pressed": String(r.tab === name), text: label, onclick: () => {
+    if (r.tab === name) return;
+    Object.assign(r, { tab: name, reports: null, cursor: null, form: null, error: "" });
+    loadReports();
+  } });
+
+  fill(view.reports,
+    h("div", { class: "reports-head" },
+      h("h2", { text: "Reported messages" }),
+      h("div", { class: "segmented", role: "group", "aria-label": "Which reports" }, tab("open", "Open"), tab("closed", "Closed"))),
+    h("p", { class: "secondary", text: "Members report messages they think break this server's rules. The text was end-to-end encrypted; the reporter revealed it, and the server checked that its author's device sent it." }),
+    r.error ? h("p", { class: "error", role: "alert", text: r.error }) : null,
+    r.reports === null
+      ? (r.error ? null : h("p", { class: "muted", text: "Loading…" }))
+      : r.reports.length
+        ? r.reports.map(reportCard)
+        // Everything read so far may be dealt with while older pages still hold more.
+        : r.cursor ? null : h("p", { class: "muted", text: r.tab === "open" ? "No report is waiting." : "No report has been resolved or dismissed yet." }),
+    r.reports !== null && r.cursor
+      ? h("div", { class: "more" }, h("button", { type: "button", text: "Load more", onclick: (event) => {
+        event.target.disabled = true;
+        loadReports(true);
+      } }))
+      : null);
+}
+
+function reportCard(report) {
+  const r = reportsState;
+  const author = report.author ?? "Somebody who left";
+  const place = report.place === "channel" ? `#${report.channelName}`
+    : report.place === "direct" ? "a direct message" : "a deleted channel";
+  const open = report.status === "open";
+  const form = r.form?.id === report.reportId ? r.form : null;
+  const acted = r.acted.get(report.reportId);
+
+  return h("article", { class: "card report" },
+    h("h3", { text: `${author} in ${place}` }),
+    h("blockquote", { text: report.body }),
+    report.reason ? h("p", { text: `Reason: ${report.reason}` }) : null,
+    h("p", { class: "muted", text: `Reported by ${report.reporter ?? "somebody who left"} · ${when(report.reportedAtUtc)} · sent ${when(report.messageSentAtUtc)}` }),
+    open ? null : h("p", { class: "muted", text: closedLine(report) }),
+    acted ? h("div", { class: "row", role: "status" },
+      h("span", { text: acted }),
+      open ? h("button", { type: "button", text: "Mark resolved", onclick: () => setReportStatus(report, "resolved") }) : null) : null,
+    form ? reportForm(report, form) : reportActions(report, open));
+}
+
+function closedLine(report) {
+  const how = report.status === "resolved" ? "Resolved" : "Dismissed";
+  return `${how} by ${report.resolvedBy ?? "the server owner"} · ${when(report.resolvedAtUtc)}${report.resolutionNote ? ` · ${report.resolutionNote}` : ""}`;
+}
+
+function reportActions(report, open) {
+  return h("div", { class: "row actions" },
+    open ? [
+      h("button", { class: "primary", type: "button", text: "Resolve…", onclick: () => openReportForm(report, "resolved") }),
+      h("button", { type: "button", text: "Dismiss…", onclick: () => openReportForm(report, "dismissed") }),
+    ] : h("button", { type: "button", text: "Reopen", onclick: () => setReportStatus(report, "open") }),
+    report.canDelete ? h("button", { class: "danger", type: "button", text: "Delete message", onclick: () => deleteReported(report) }) : null,
+    report.authorState !== "removed"
+      ? h("button", { class: "danger", type: "button", text: report.authorState === "active" ? "Kick or ban author…" : "Ban author…",
+        onclick: () => openReportForm(report, "remove") })
+      : h("span", { class: "muted", text: "The author is already removed." }));
+}
+
+function reportForm(report, form) {
+  const cancel = h("button", { type: "button", text: "Cancel", onclick: closeReportForm });
+
+  if (form.kind === "remove") {
+    const name = report.author ?? report.authorId;
+    return h("div", { class: "report-form" },
+      removalControls({ userId: report.authorId, username: name }, {
+        mayKick: report.authorState === "active",
+        draft: form.draft,
+        done: async (kind) => {
+          const r = reportsState;
+          r.error = "";
+          r.form = null;
+          r.reports = r.reports.map((other) => (other.authorId === report.authorId ? { ...other, authorState: "removed" } : other));
+          r.acted.set(report.reportId, kind === "kick" ? `${name} is kicked.` : `${name} is banned.`);
+          if (r.changed) await loadReports();
+          else renderReports();
+        },
+        failed: (error) => {
+          reportsState.error = error.message;
+          renderReports();
+        },
+      }),
+      h("div", { class: "row actions" }, cancel));
+  }
+
+  const resolving = form.kind === "resolved";
+  const id = `note-${report.reportId}`;
+  const note = h("textarea", { id, rows: "2", maxlength: String(NOTE_LIMIT), oninput: () => { form.note = note.value; } });
+  note.value = form.note;
+
+  return h("form", { class: "report-form", onsubmit: (event) => {
+    event.preventDefault();
+    event.submitter?.setAttribute("disabled", "");
+    setReportStatus(report, form.kind, form.note);
+  } },
+  h("label", { for: id, text: resolving
+    ? "What was done about it, for the administrators (optional)"
+    : "Why it needed nothing, for the administrators (optional)" }),
+  note,
+  h("div", { class: "row actions" },
+    h("button", { class: "primary", type: "submit", text: resolving ? "Resolve" : "Dismiss" }), cancel));
+}
+
 // ── Settings ──────────────────────────────────────────────────────────────────
 
 function renderSettings() {
@@ -1021,6 +1277,10 @@ function renderSettings() {
 
 document.addEventListener("visibilitychange", () => {
   if (!document.hidden && lastStatus && app.contains(view.status)) poll(false);
+});
+
+window.addEventListener("hashchange", () => {
+  if (view.status && app.contains(view.status)) route();
 });
 
 start();

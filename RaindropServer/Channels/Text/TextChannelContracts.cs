@@ -14,7 +14,7 @@ namespace RaindropServer.Channels.Text;
 /// <param name="SentAtUtc">When the server accepted it; what the ordering is by.</param>
 /// <param name="Deleted">Whether this is a tombstone the client should render as a removed message.</param>
 /// <param name="DeletedAtUtc">When it was deleted, if it was.</param>
-/// <param name="DeletedBy">The UUID of whoever deleted it: the author, or a moderator of the channel.</param>
+/// <param name="DeletedBy">The UUID of whoever deleted it: the author, or a moderator of the channel. Null when the server's owner did, from the dashboard.</param>
 /// <remarks>
 /// An end-to-end encrypted message has no <c>Content</c>: it carries <c>Ciphertext</c> (the MLS
 /// application message, which only the channel group's members can decrypt), the <c>Epoch</c> it was

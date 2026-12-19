@@ -62,8 +62,9 @@ public sealed record TextMessageRecord
 
     /// <summary>
     /// Erases the text while keeping the row, the author and the position in the conversation.
+    /// <paramref name="deletedBy"/> is null when the server's owner deleted it from outside any account.
     /// </summary>
-    public TextMessageRecord AsDeleted(Guid deletedBy, DateTime utcNow) => this with
+    public TextMessageRecord AsDeleted(Guid? deletedBy, DateTime utcNow) => this with
     {
         Content = null,
         Ciphertext = null,
