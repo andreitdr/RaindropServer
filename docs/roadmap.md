@@ -67,7 +67,6 @@ each channel's MLS group through this delivery service. See
   `RolePermissionResolver` is the single seam where overrides would go, and nothing outside it would
   change. Direct channels are the one case, answered in the resolver before any role.
   [Roles & permissions](roles-and-permissions.md)
-- **Avatars and profiles.** A member is a username and a GUID.
 
 ### Voice
 - **Voice transports other than LiveKit.** `IVoiceTransport` is the seam, and LiveKit is the only
