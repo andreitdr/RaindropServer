@@ -88,6 +88,8 @@ They cover:
   an edit and history paging by size
 - reports (`MessageReportTests.cs`): the store on every database, the service rules with the real
   `RolePermissionResolver` (administrator only, direct and deleted-channel reports included, `CountAsync`), migration from before 10 and gRPC end to end
+- reported files (`ReportFilesTests.cs`): the store on every database, files kept while a report holds their
+  key and keys erased after the retention, who may open one, and a picture with no caption
 - typing (`TypingTests.cs`): who may say it, who hears it, the one-per-second limit and the gRPC event
 - pinned messages (`MessagePinTests.cs`): who may pin, the limit of 50, unpinning with the message or its
   channel, the `pins.updated` event and the owner's deletion from outside an account
@@ -164,7 +166,8 @@ and `bans` remove a member from the server, lift that and list who is out, `invi
 invite code (once, it is never shown again), `invites` lists the ones still usable and `invite-revoke <id>`
 withdraws one,
 `reports [all]` shows the latest reported messages (open ones, or every status with `all`), `report-resolve <id> [note]` and
-`report-dismiss <id> [note]` close one, `attachments` shows how many encrypted files are stored and
+`report-dismiss <id> [note]` close one (`reports` also lists the extensions of a report's
+files), `attachments` shows how many encrypted files are stored and
 how much room they take,
 and `quit` shuts the server down gracefully. With no console attached (a container started
 without a TTY) the server keeps serving until it receives SIGINT/SIGTERM.
@@ -478,6 +481,14 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   the `changes` rate-limit class. A message with
   files is attested under `raindrop/message-attestation/v2`, which also signs each file's id and ciphertext
   hash; the server checks those against the files stored with the message.
+  **Files** (capability `moderation.report_files.v1`, `ServerIdentity.ReportFilesCapability`): a reporter may
+  reveal the files' keys (`RevealedFiles`; an unknown id is ignored, a key that is not 32 bytes is
+  `invalid_attachment`), and the body may then be empty. `raindrop_report_files` (migration 0012) copies what
+  the server stored. `Download` with `report_id` goes through `MessageReportService.RequireFileAsync`
+  (`administrator`, no channel check) and `AttachmentService.OpenForReportAsync`. While a key is held,
+  `IAttachmentStore.ListDeletedAsync` skips the file; `ReportFileKeySweeper` (hourly) erases keys of reports
+  closed more than `MessageReportService.FileRetention` (7 days) ago. The server never decrypts a file, but
+  whoever runs it could while the key is there. The dashboard lists the files and cannot open them.
 - Ed25519 verification is BouncyCastle, confined to `Security/Ed25519Signatures.cs` (.NET has none).
 - Seams: `IDeviceStore` (a driver factory with a refusing default), `IPairingRelay`,
   `IDeviceListener`, `ISessionStore.BindDevice`/`RemoveAllForDevice` (refusing defaults), `E2eeOptions`;
@@ -1046,7 +1057,7 @@ tables, so existing databases gain them without an `ALTER`. The first real migra
 `raindrop_member_profiles` (0008), `disappear_after_seconds` on `raindrop_channels` plus `expires_at` on
 `raindrop_encrypted_messages` and `raindrop_message_updates` (0009), and status columns on
 `raindrop_message_reports` (0010), and `raindrop_recovery_authorities`, `raindrop_displaced_authenticators`
-plus `reset_at` and `reset_reason` on `raindrop_user_identities` (0011).
+plus `reset_at` and `reset_reason` on `raindrop_user_identities` (0011), and `raindrop_report_files` (0012).
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
@@ -1056,7 +1067,8 @@ numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migra
 NULL and empties `raindrop_key_backups`, whose column and table stay because the baseline would recreate
 them; **not reversible**, so going back to an older build needs a database backup), `0004_message_updates`,
 `0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`,
-`0009_disappearing_messages`, `0010_report_status` and `0011_identity_replacement` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0009_disappearing_messages`, `0010_report_status`, `0011_identity_replacement`
+and `0012_report_files` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded

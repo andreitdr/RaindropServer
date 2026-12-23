@@ -1,6 +1,7 @@
 using Google.Protobuf;
 using Grpc.Core;
 using RaindropServer.Attachments;
+using RaindropServer.Channels.Text;
 using RaindropServer.Grpc.Mapping;
 using static RaindropServer.Grpc.Mapping.Wire;
 using Proto = RaindropServer.Grpc.Protocol;
@@ -17,11 +18,13 @@ public sealed class AttachmentGrpcService : Proto.AttachmentService.AttachmentSe
     public const int FrameBytes = 256 * 1024;
 
     private readonly AttachmentService _attachments;
+    private readonly MessageReportService _reports;
     private readonly AttachmentOptions _options;
 
-    public AttachmentGrpcService(AttachmentService attachments, AttachmentOptions options)
+    public AttachmentGrpcService(AttachmentService attachments, MessageReportService reports, AttachmentOptions options)
     {
         _attachments = attachments;
+        _reports = reports;
         _options = options;
     }
 
@@ -108,8 +111,16 @@ public sealed class AttachmentGrpcService : Proto.AttachmentService.AttachmentSe
         Proto.DownloadRequest request, IServerStreamWriter<Proto.DownloadResponse> responseStream, ServerCallContext context)
     {
         var cancellationToken = context.CancellationToken;
-        var (_, content) = await _attachments.OpenDownloadAsync(
-            context.Session(), Id(request.AttachmentId, "attachment_id"), cancellationToken);
+        var attachmentId = Id(request.AttachmentId, "attachment_id");
+
+        // As evidence in a report: that, rather than sight of the channel, is what lets them read it.
+        var reportId = OptionalId(request.HasReportId, request.ReportId, "report_id");
+        if (reportId is { } report)
+            await _reports.RequireFileAsync(context.Session(), report, attachmentId, cancellationToken);
+
+        var (_, content) = reportId is null
+            ? await _attachments.OpenDownloadAsync(context.Session(), attachmentId, cancellationToken)
+            : await _attachments.OpenForReportAsync(attachmentId, cancellationToken);
 
         await using (content)
         {

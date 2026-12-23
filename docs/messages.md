@@ -94,6 +94,25 @@ proves who wrote it. `MessageReportService` does this.
   a length-prefixed field) and the 32 bytes of its ciphertext's SHA-256. The report carries
   `attachments: [{attachmentId, ciphertextSha256}]`, and the server checks both the signature and that
   those are the files stored with **this** message, so words cannot be paired with another file.
+- **Opening the files** (capability `moderation.report_files.v1`, always advertised,
+  `ServerIdentity.ReportFilesCapability`). The reporter can reveal the 32-byte keys of the message's files and
+  thumbnails in `revealed_files`, with an edit's report too. A key of another length is `invalid_attachment`;
+  an id the message does not carry is ignored, so an author who names a bogus file cannot block reports. A
+  message with files and no caption is reported with an empty `body`. The keys need no attestation: a wrong one
+  fails to open the file.
+- **What the report keeps.** `raindrop_report_files` holds a row for each file the server stored with the
+  message (`MessageReport.files`): id, kind, extension, ciphertext size and hash, copied from the server's own
+  records, and the key if one was sent. There is no file name, because nothing proves one.
+- **Reading one.** `Download` with `report_id` needs `administrator` (`missing_permission` otherwise) and not
+  sight of the channel, so it works for direct messages, deleted messages and deleted channels
+  (`MessageReportService.RequireFileAsync`, then `AttachmentService.OpenForReportAsync`). A file that is not in
+  that report, or has no key, is `attachment_not_found`.
+- **How long.** While a report holds a file's key, the attachment maintenance pass keeps the file, even after
+  its message or channel is deleted or it has disappeared. `ReportFileKeySweeper`, an hourly hosted service,
+  erases the keys of reports closed more than 7 days ago (`MessageReportService.FileRetention`), counted from
+  the last time the report was closed or its note changed; reopening before then keeps them. The next maintenance pass removes the file if its message is gone.
+- **What this exposes.** The server never decrypts a file. Until the key is erased, though, whoever runs the
+  server could technically decrypt a reported file, as they can already read reported text.
 
 ## Edits, reactions and replies
 
@@ -192,7 +211,8 @@ members. The capability is `messages.disappearing.v1` (`DisappearingMessagesCapa
 - **No event.** Nothing tells clients a message went. Each client reads `expires_at` and erases its own copy by its
   own clock. Setting the timer sends `channel.updated` to everyone who can see the channel.
 - **Reports are kept.** A report about a message stays in `raindrop_message_reports` after the message goes: the
-  reporter revealed the text to the administrators on purpose.
+  reporter revealed the text to the administrators on purpose. Files whose keys they revealed stay too, see
+  [Reporting](#reporting-an-encrypted-message).
 - **Not a promise.** A member can still copy or screenshot a message, or keep a client that never erases it.
 - **Storage.** Migration 0009 adds `expires_at` (indexed on `raindrop_encrypted_messages`) and the channel's
   `disappear_after_seconds`; see [Database modules](database-modules.md#schema-migrations).
@@ -327,7 +347,7 @@ All authenticated. `raindrop.v1.TextChannelService`:
 | `PinMessage` | Pin a message to its channel (`message_id`) — needs `ManageMessages` and `messages.pins.v1`; at most 50 per channel, see [Pinned messages](#pinned-messages) |
 | `UnpinMessage` | Unpin it; `changed` says whether it was pinned — needs `ManageMessages` |
 | `ListPins` | A channel's pins, most recently pinned first, each with its message |
-| `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one — and `update_id` when the text is an edit's |
+| `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one — `update_id` when the text is an edit's, and `revealed_files` (the files' keys, `moderation.report_files.v1`) |
 | `ListReports` | Reports, newest reported first and paged: `channel_id` (empty: every channel's, direct channels' included — needs `Administrator` server-wide; with one, `Administrator` and sight of the channel), `statuses`, `before`, `limit` — see [Reporting](#reporting-an-encrypted-message) |
 | `ResolveReport` | Close a report as resolved or dismissed with an optional note, or reopen it: `report_id`, `status`, `note`; returns the `report` — capability `moderation.reports.v1`, class `changes` |
 
@@ -355,7 +375,7 @@ Defined in
 On top of the [channel error codes](channels.md#error-codes): `invalid_message`,
 `message_too_long`, `message_not_found`, `invalid_cursor`, and for encryption `encryption_required`,
 `device_required`, `invalid_mls_message`, `wrong_group`, `group_not_found`, `stale_epoch`, and for
-reports `not_encrypted`, `invalid_attestation`, `invalid_reason`, `report_not_found`, `invalid_report_status`, and for updates `too_many_updates` and
+reports `not_encrypted`, `invalid_attestation`, `invalid_reason`, `invalid_attachment` (a revealed key of the wrong length), `report_not_found`, `invalid_report_status`, and for updates `too_many_updates` and
 `update_not_found`, and for pins `too_many_pins`, and for disappearing messages `invalid_disappearing_time`. A message carrying files can also
 be refused with the [attachment error codes](attachments.md#attachment-api) (`attachments_disabled`,
 `too_many_attachments`, `attachment_not_found`, `attachment_already_sent`, `upload_incomplete`,

@@ -491,7 +491,7 @@ an interactive console on the main thread:
 | `invites` | Lists the invites still usable (never the codes) |
 | `invite-revoke <id>` | Withdraws an invite |
 | `attachments` | Shows the [attachment](attachments.md) folder, how many files are stored and how much room they take, and uploads waiting to be sent |
-| `reports [all]` | Shows the [reported messages](messages.md#reporting-an-encrypted-message), newest first (the latest 20): the open ones, or with `all` every status. Each shows its status, where it was (`#channel`, a direct message or a deleted channel), who closed it and the note, and the report id |
+| `reports [all]` | Shows the [reported messages](messages.md#reporting-an-encrypted-message), newest first (the latest 20): the open ones, or with `all` every status. Each shows its status, where it was (`#channel`, a direct message or a deleted channel), who closed it and the note, the extensions of its files, and the report id |
 | `report-resolve <id> [note]` | Marks a report resolved, with an optional note. No `yes` prompt; administrators' screens update |
 | `report-dismiss <id> [note]` | Marks a report dismissed, the same way |
 | `purge-plaintext` | Deletes every message stored before end-to-end encryption, and the deleted-message archive, after a typed `yes` |

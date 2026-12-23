@@ -64,10 +64,51 @@ public sealed record MessageReportRecord(
     DateTime? ResolvedAtUtc = null,
     string? ResolutionNote = null);
 
+/// <summary>
+/// One file of a reported message. Everything but the key is copied from what this server stored when the file
+/// was sent, so it outlives the message and the reporter had no say in it.
+/// </summary>
+/// <param name="AttachmentId">The file's id on this server.</param>
+/// <param name="Kind">A file, or the preview its sender made of one.</param>
+/// <param name="Extension">As declared when it was uploaded; empty for none.</param>
+/// <param name="CiphertextSize">The encrypted file's length.</param>
+/// <param name="CiphertextSha256">What the encrypted file hashes to.</param>
+/// <param name="Key">
+/// The file's own key, as the reporter revealed it. Null when their client sent none, and once it has been
+/// erased (<see cref="MessageReportService.FileRetention"/> after the report was closed). While it is here the
+/// file is kept, whatever happens to its message.
+/// </param>
+public sealed record ReportedFile(
+    Guid AttachmentId,
+    string Kind,
+    string Extension,
+    long CiphertextSize,
+    byte[] CiphertextSha256,
+    byte[]? Key);
+
 /// <summary>Persistence for message reports.</summary>
 public interface IMessageReportStore
 {
     Task AddAsync(MessageReportRecord report, CancellationToken cancellationToken);
+
+    /// <summary>
+    /// Stores a report and its message's files, in order, together or not at all. An older driver keeps the
+    /// report without its files, which is what it did before.
+    /// </summary>
+    Task AddAsync(MessageReportRecord report, IReadOnlyList<ReportedFile> files, CancellationToken cancellationToken) =>
+        AddAsync(report, cancellationToken);
+
+    /// <summary>The files of each of these reports that has any, in the order they were stored.</summary>
+    Task<IReadOnlyDictionary<Guid, IReadOnlyList<ReportedFile>>> ListFilesAsync(
+        IReadOnlyCollection<Guid> reportIds, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyDictionary<Guid, IReadOnlyList<ReportedFile>>>(
+            new Dictionary<Guid, IReadOnlyList<ReportedFile>>());
+
+    /// <summary>
+    /// Erases the file keys of every report closed before <paramref name="closedBeforeUtc"/>. Returns how many
+    /// were erased.
+    /// </summary>
+    Task<int> EraseFileKeysAsync(DateTime closedBeforeUtc, CancellationToken cancellationToken) => Task.FromResult(0);
 
     /// <summary>A channel's reports, newest first.</summary>
     Task<IReadOnlyList<MessageReportRecord>> ListForChannelAsync(Guid channelId, int limit, CancellationToken cancellationToken);
@@ -119,6 +160,10 @@ public interface IMessageReportStore
 /// When the text is an edit's: the update that made it. Everything signed is then the edit's, by the
 /// device that sent it.
 /// </param>
+/// <param name="RevealedFiles">
+/// The keys of the message's files and previews, so administrators can open them. Needs no attestation: each
+/// is matched to a file this server stored with the message, and ignored when there is none.
+/// </param>
 public record ReportMessageRequest(
     Guid MessageId,
     string Body,
@@ -128,7 +173,13 @@ public record ReportMessageRequest(
     byte[] Attestation,
     string? Reason,
     IReadOnlyList<AttestedAttachment>? Attachments = null,
-    Guid? UpdateId = null);
+    Guid? UpdateId = null,
+    IReadOnlyList<RevealedFile>? RevealedFiles = null);
+
+/// <summary>The key of one of a reported message's files.</summary>
+/// <param name="AttachmentId">The file's id on this server.</param>
+/// <param name="Key">Its 32-byte key, from the message.</param>
+public record RevealedFile(Guid AttachmentId, byte[] Key);
 
 /// <summary>A file named in a message's attestation.</summary>
 /// <param name="AttachmentId">The file's id on this server.</param>
@@ -150,7 +201,8 @@ public record MessageReportSummary(
     Guid? ResolvedBy = null,
     DateTime? ResolvedAtUtc = null,
     string? ResolutionNote = null,
-    bool Direct = false);
+    bool Direct = false,
+    IReadOnlyList<ReportedFile>? Files = null);
 
 /// <param name="ChannelId">The channel whose reports to list; <see cref="Guid.Empty"/> for every channel's.</param>
 /// <param name="Statuses">Only reports in one of these; empty for every status.</param>
@@ -187,12 +239,24 @@ public record ResolveReportRequest(Guid ReportId, ReportStatus? Status, string? 
 /// and ciphertext hash. Those the server can check against what it stored for the message, so the
 /// files a report names are the ones that message really carried.
 /// </para>
+/// <para>
+/// A report can also reveal those files' keys, which is what lets an administrator open them. The key is not
+/// attested, and need not be: the ciphertext is the one the author uploaded, and a key that is not the
+/// author's fails to open it. The file's name is not proven by anything, so it is never taken from a reporter.
+/// </para>
 /// </remarks>
 public sealed class MessageReportService
 {
     private static readonly byte[] Context = "raindrop/message-attestation/v1\n"u8.ToArray();
     private static readonly byte[] ContextWithFiles = "raindrop/message-attestation/v2\n"u8.ToArray();
     private const int MaximumReasonLength = 500;
+    private const int FileKeyLength = 32;
+
+    /// <summary>
+    /// How long after a report is closed its files can still be opened, so that it can be reopened. Then their
+    /// keys are erased (<see cref="ReportFileKeySweeper"/>).
+    /// </summary>
+    public static readonly TimeSpan FileRetention = TimeSpan.FromDays(7);
 
     /// <summary>Sent to administrators when a message is reported, whichever channel it was in.</summary>
     public const string MessageReported = "message.reported";
@@ -251,7 +315,12 @@ public sealed class MessageReportService
         if (!message.IsEncrypted || message.SenderDeviceId is not { } deviceId)
             throw ApiException.BadRequest("not_encrypted",
                 "That message is not end-to-end encrypted; the server already has its text.");
-        if (string.IsNullOrEmpty(request.Body) || request.Body.Length > _options.MaximumMessageLength)
+
+        var stored = await StoredFilesAsync(message.MessageId, cancellationToken);
+
+        // Files can be sent without a caption, and then there is no text to reveal.
+        if (request.Body is null || (request.Body.Length == 0 && stored.Count == 0) ||
+            request.Body.Length > _options.MaximumMessageLength)
             throw ApiException.BadRequest("invalid_message", "The reported text is empty or too long.");
         if (request.Reason is { Length: > MaximumReasonLength })
             throw ApiException.BadRequest("invalid_reason", $"A reason is at most {MaximumReasonLength} characters.");
@@ -278,16 +347,17 @@ public sealed class MessageReportService
             throw ApiException.BadRequest("invalid_attestation",
                 "That text is not proven to be what the author's device wrote.");
 
-        if (request.Attachments is { Count: > 0 } files)
-            await RequireFilesOfAsync(message.MessageId, files, cancellationToken);
+        if (request.Attachments is { Count: > 0 } named)
+            RequireFilesOf(stored, named);
+        var files = Reveal(stored, request.RevealedFiles ?? []);
 
         var report = new MessageReportRecord(
             Guid.NewGuid(), message.MessageId, message.ChannelId, message.AuthorId, deviceId, session.UserId,
             request.Body, string.IsNullOrWhiteSpace(request.Reason) ? null : request.Reason.Trim(),
             message.SentAtUtc, MessageClock.Now(_time));
-        await _reports.AddAsync(report, cancellationToken);
+        await _reports.AddAsync(report, files, cancellationToken);
 
-        var summary = ToSummary(report, access.Channel.IsDirect);
+        var summary = ToSummary(report, access.Channel.IsDirect, files);
         await _events.PublishAsync(MessageReported, summary, Administrators);
         return summary;
     }
@@ -322,7 +392,9 @@ public sealed class MessageReportService
         // One more than asked for: the extra row is how we know there is a page beyond this one.
         var page = await _reports.ListAsync(
             channelId, statuses, MessageCursor.Decode(request.Before), limit + 1, cancellationToken);
-        var reports = page.Take(MessagePage.Fit(page.Take(limit).Select(SizeOf), MessagePage.MaximumBytes)).ToList();
+        var files = await _reports.ListFilesAsync(page.Take(limit).Select(report => report.ReportId).ToList(), cancellationToken);
+        var sizes = page.Take(limit).Select(report => SizeOf(report, FilesOf(files, report.ReportId)));
+        var reports = page.Take(MessagePage.Fit(sizes, MessagePage.MaximumBytes)).ToList();
         var last = reports.Count > 0 ? reports[^1] : null;
         var hasMore = page.Count > reports.Count;
 
@@ -331,7 +403,7 @@ public sealed class MessageReportService
             direct[id] = (await _channels.FindAsync(id, cancellationToken))?.IsDirect ?? false;
 
         return new ListReportsResponse(
-            reports.Select(report => ToSummary(report, direct[report.ChannelId])).ToList(),
+            reports.Select(report => ToSummary(report, direct[report.ChannelId], FilesOf(files, report.ReportId))).ToList(),
             hasMore && last is not null ? new MessageCursor(last.ReportedAtUtc, last.ReportId).Encode() : null);
     }
 
@@ -371,9 +443,10 @@ public sealed class MessageReportService
             throw ReportNotFound(request.ReportId);
 
         var channel = await _channels.FindAsync(report.ChannelId, cancellationToken);
+        var files = FilesOf(await _reports.ListFilesAsync([report.ReportId], cancellationToken), report.ReportId);
 
         if (report.Status == status && (status == ReportStatus.Open || report.ResolutionNote == note))
-            return ToSummary(report, channel?.IsDirect ?? false);
+            return ToSummary(report, channel?.IsDirect ?? false, files);
 
         var changed = status == ReportStatus.Open
             ? report with { Status = status, ResolvedBy = null, ResolvedAtUtc = null, ResolutionNote = null }
@@ -383,17 +456,43 @@ public sealed class MessageReportService
                 changed.ResolutionNote, cancellationToken))
             throw ReportNotFound(request.ReportId);
 
-        var summary = ToSummary(changed, channel?.IsDirect ?? false);
+        var summary = ToSummary(changed, channel?.IsDirect ?? false, files);
         await _events.PublishAsync(MessageReportUpdated, summary, Administrators);
         return summary;
     }
 
-    /// <summary>What a report adds to a response: its text and reason, plus room for its ids and times.</summary>
-    private static int SizeOf(MessageReportRecord report) =>
+    /// <summary>
+    /// Refuses unless the caller may read <paramref name="attachmentId"/> as evidence in a report: they are an
+    /// administrator, and the report still holds that file's key. Whether they can see the channel, or the
+    /// message is still there, does not matter. The caller then opens it with
+    /// <c>AttachmentService.OpenForReportAsync</c>.
+    /// </summary>
+    public async Task RequireFileAsync(
+        UserSession session, Guid reportId, Guid attachmentId, CancellationToken cancellationToken)
+    {
+        (await _permissions.GetAsync(session.UserId, null, cancellationToken))
+            .Require(Permission.Administrator, "open a reported message's files");
+
+        var files = FilesOf(await _reports.ListFilesAsync([reportId], cancellationToken), reportId);
+        if (!files.Any(file => file.AttachmentId == attachmentId && file.Key is not null))
+            throw ApiException.NotFound("attachment_not_found",
+                "That report does not have this file, or no longer keeps it.");
+    }
+
+    private static IReadOnlyList<ReportedFile> FilesOf(
+        IReadOnlyDictionary<Guid, IReadOnlyList<ReportedFile>> files, Guid reportId) =>
+        files.TryGetValue(reportId, out var list) ? list : [];
+
+    /// <summary>
+    /// What a report adds to a response: its text and reason, plus room for its ids and times and for each of
+    /// its files.
+    /// </summary>
+    private static int SizeOf(MessageReportRecord report, IReadOnlyList<ReportedFile> files) =>
         Encoding.UTF8.GetByteCount(report.Body)
         + Encoding.UTF8.GetByteCount(report.Reason ?? "")
         + Encoding.UTF8.GetByteCount(report.ResolutionNote ?? "")
-        + 512;
+        + 512
+        + files.Count * 192;
 
     private static ApiException ReportNotFound(Guid reportId) =>
         ApiException.NotFound("report_not_found", $"There is no report {reportId} on this server.");
@@ -447,16 +546,53 @@ public sealed class MessageReportService
         return output;
     }
 
+    /// <summary>The files this server stored with a message.</summary>
+    private async Task<IReadOnlyList<MessageAttachment>> StoredFilesAsync(
+        Guid messageId, CancellationToken cancellationToken)
+    {
+        var stored = await _attachments.ListAsync([messageId], cancellationToken);
+        return stored.TryGetValue(messageId, out var list) ? list : [];
+    }
+
+    /// <summary>
+    /// The report's files: every one the message carries, those the reporter revealed first and in the order
+    /// they named them, which is the message's. A key for a file the message does not carry is ignored rather
+    /// than refused: the reporter names what the author's payload names, and an author must not be able to keep
+    /// a message from being reported by naming a file that is not there.
+    /// </summary>
+    private static IReadOnlyList<ReportedFile> Reveal(
+        IReadOnlyList<MessageAttachment> stored, IReadOnlyList<RevealedFile> revealed)
+    {
+        var files = new List<ReportedFile>(stored.Count);
+        foreach (var file in revealed)
+        {
+            if (file.Key is not { Length: FileKeyLength })
+                throw ApiException.BadRequest("invalid_attachment", $"A file's key is {FileKeyLength} bytes.");
+
+            var match = stored.FirstOrDefault(candidate => candidate.AttachmentId == file.AttachmentId);
+            if (match?.CiphertextSha256 is { } hash && files.All(known => known.AttachmentId != file.AttachmentId))
+                files.Add(ToReported(match, hash, file.Key));
+        }
+
+        foreach (var file in stored)
+        {
+            if (file.CiphertextSha256 is { } known && files.All(other => other.AttachmentId != file.AttachmentId))
+                files.Add(ToReported(file, known, null));
+        }
+
+        return files;
+    }
+
+    private static ReportedFile ToReported(MessageAttachment file, byte[] hash, byte[]? key) =>
+        new(file.AttachmentId, file.Kind, file.Extension, file.CiphertextSize, hash, key);
+
     /// <summary>
     /// Refuses a report whose attested files are not the ones stored with the message — a genuine
     /// attestation of a different message, presented against this one.
     /// </summary>
-    private async Task RequireFilesOfAsync(
-        Guid messageId, IReadOnlyList<AttestedAttachment> attested, CancellationToken cancellationToken)
+    private static void RequireFilesOf(
+        IReadOnlyList<MessageAttachment> files, IReadOnlyList<AttestedAttachment> attested)
     {
-        var stored = await _attachments.ListAsync([messageId], cancellationToken);
-        var files = stored.TryGetValue(messageId, out var list) ? list : [];
-
         foreach (var file in attested)
         {
             var match = files.FirstOrDefault(candidate => candidate.AttachmentId == file.AttachmentId);
@@ -483,7 +619,8 @@ public sealed class MessageReportService
     private async ValueTask<bool> Administrators(Guid userId, CancellationToken cancellationToken) =>
         (await _permissions.GetAsync(userId, null, cancellationToken)).Allows(Permission.Administrator);
 
-    private static MessageReportSummary ToSummary(MessageReportRecord r, bool direct) => new(
+    private static MessageReportSummary ToSummary(
+        MessageReportRecord r, bool direct, IReadOnlyList<ReportedFile> files) => new(
         r.ReportId, r.MessageId, r.ChannelId, r.AuthorId, r.SenderDeviceId, r.ReporterId, r.Body, r.Reason,
-        r.MessageSentAtUtc, r.ReportedAtUtc, r.Status, r.ResolvedBy, r.ResolvedAtUtc, r.ResolutionNote, direct);
+        r.MessageSentAtUtc, r.ReportedAtUtc, r.Status, r.ResolvedBy, r.ResolvedAtUtc, r.ResolutionNote, direct, files);
 }

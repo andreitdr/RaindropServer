@@ -6,15 +6,20 @@ namespace RaindropServer.Data.Relational;
 /// <summary>
 /// The <see cref="IMessageReportStore"/> every SQL driver shares. The one table on the server that
 /// holds the text of end-to-end encrypted messages — only what a member chose to reveal by
-/// reporting it.
+/// reporting it. The keys of the files those messages carried are in <see cref="FilesTable"/>.
 /// </summary>
 internal sealed class RelationalMessageReportStore : RelationalStore, IMessageReportStore
 {
     public const string Table = "raindrop_message_reports";
 
+    /// <summary>The files of reported messages. A row with a key keeps its file from being removed.</summary>
+    public const string FilesTable = "raindrop_report_files";
+
     private const string Columns =
         "report_id, message_id, channel_id, author_id, device_id, reporter_id, body, reason, sent_at, reported_at, " +
         "status, resolved_by, resolved_at, resolution_note";
+
+    private const string FileColumns = "attachment_id, kind, extension, ciphertext_size, ciphertext_sha256, file_key";
 
     public RelationalMessageReportStore(RelationalDatabaseDriver driver, string connectionString)
         : base(driver, connectionString)
@@ -22,30 +27,112 @@ internal sealed class RelationalMessageReportStore : RelationalStore, IMessageRe
     }
 
     public Task AddAsync(MessageReportRecord report, CancellationToken cancellationToken) =>
+        AddAsync(report, [], cancellationToken);
+
+    public Task AddAsync(
+        MessageReportRecord report, IReadOnlyList<ReportedFile> files, CancellationToken cancellationToken) =>
+        InTransactionAsync(async (connection, transaction) =>
+        {
+            await using (var command = connection.CreateCommand())
+            {
+                command.Transaction = transaction;
+                command.CommandText =
+                    $"""
+                     INSERT INTO {Table} ({Columns})
+                     VALUES (@report_id, @message_id, @channel_id, @author_id, @device_id, @reporter_id, @body, @reason, @sent_at, @reported_at,
+                             @status, @resolved_by, @resolved_at, @resolution_note)
+                     """;
+                BindReport(command, report);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            for (var position = 0; position < files.Count; position++)
+            {
+                await using var command = connection.CreateCommand();
+                command.Transaction = transaction;
+                command.CommandText =
+                    $"""
+                     INSERT INTO {FilesTable} (report_id, position, {FileColumns})
+                     VALUES (@report_id, @position, @attachment_id, @kind, @extension, @ciphertext_size, @ciphertext_sha256, @file_key)
+                     """;
+                var file = files[position];
+                AddValue(command, "@report_id", report.ReportId.ToString());
+                AddValue(command, "@position", position);
+                AddValue(command, "@attachment_id", file.AttachmentId.ToString());
+                AddValue(command, "@kind", file.Kind);
+                AddValue(command, "@extension", file.Extension);
+                AddValue(command, "@ciphertext_size", file.CiphertextSize);
+                AddBytes(command, "@ciphertext_sha256", file.CiphertextSha256);
+                AddBytes(command, "@file_key", file.Key);
+                await command.ExecuteNonQueryAsync(cancellationToken);
+            }
+
+            return true;
+        }, cancellationToken);
+
+    public async Task<IReadOnlyDictionary<Guid, IReadOnlyList<ReportedFile>>> ListFilesAsync(
+        IReadOnlyCollection<Guid> reportIds, CancellationToken cancellationToken)
+    {
+        var ids = reportIds.Distinct().ToList();
+        if (ids.Count == 0)
+            return new Dictionary<Guid, IReadOnlyList<ReportedFile>>();
+
+        var parameters = string.Join(", ", ids.Select((_, index) => $"@r{index}"));
+        var rows = await ReadManyAsync(
+            $"SELECT report_id, {FileColumns} FROM {FilesTable} WHERE report_id IN ({parameters}) ORDER BY report_id, position",
+            command =>
+            {
+                for (var index = 0; index < ids.Count; index++)
+                    AddValue(command, $"@r{index}", ids[index].ToString());
+            },
+            reader => (
+                ReportId: Guid.Parse(reader.GetString(0)),
+                File: new ReportedFile(
+                    Guid.Parse(reader.GetString(1)),
+                    reader.GetString(2),
+                    reader.GetString(3),
+                    reader.GetInt64(4),
+                    (byte[])reader.GetValue(5),
+                    reader.IsDBNull(6) ? null : (byte[])reader.GetValue(6))),
+            cancellationToken);
+
+        return rows
+            .GroupBy(row => row.ReportId)
+            .ToDictionary(group => group.Key, group => (IReadOnlyList<ReportedFile>)group.Select(row => row.File).ToList());
+    }
+
+    public Task<int> EraseFileKeysAsync(DateTime closedBeforeUtc, CancellationToken cancellationToken) =>
         ExecuteAsync(
             $"""
-             INSERT INTO {Table} ({Columns})
-             VALUES (@report_id, @message_id, @channel_id, @author_id, @device_id, @reporter_id, @body, @reason, @sent_at, @reported_at,
-                     @status, @resolved_by, @resolved_at, @resolution_note)
+             UPDATE {FilesTable} SET file_key = NULL
+             WHERE file_key IS NOT NULL AND EXISTS (
+                 SELECT 1 FROM {Table} closed
+                 WHERE closed.report_id = {FilesTable}.report_id AND closed.status <> @open AND closed.resolved_at < @before)
              """,
             command =>
             {
-                AddValue(command, "@report_id", report.ReportId.ToString());
-                AddValue(command, "@message_id", report.MessageId.ToString());
-                AddValue(command, "@channel_id", report.ChannelId.ToString());
-                AddValue(command, "@author_id", report.AuthorId.ToString());
-                AddValue(command, "@device_id", report.SenderDeviceId.ToString());
-                AddValue(command, "@reporter_id", report.ReporterId.ToString());
-                AddValue(command, "@body", report.Body);
-                AddValue(command, "@reason", report.Reason);
-                AddTimestamp(command, "@sent_at", report.MessageSentAtUtc);
-                AddTimestamp(command, "@reported_at", report.ReportedAtUtc);
-                AddValue(command, "@status", ReportStatusNames.Of(report.Status));
-                AddValue(command, "@resolved_by", report.ResolvedBy?.ToString());
-                AddTimestamp(command, "@resolved_at", report.ResolvedAtUtc);
-                AddValue(command, "@resolution_note", report.ResolutionNote);
+                AddValue(command, "@open", ReportStatusNames.Of(ReportStatus.Open));
+                AddTimestamp(command, "@before", closedBeforeUtc);
             },
             cancellationToken);
+
+    private void BindReport(DbCommand command, MessageReportRecord report)
+    {
+        AddValue(command, "@report_id", report.ReportId.ToString());
+        AddValue(command, "@message_id", report.MessageId.ToString());
+        AddValue(command, "@channel_id", report.ChannelId.ToString());
+        AddValue(command, "@author_id", report.AuthorId.ToString());
+        AddValue(command, "@device_id", report.SenderDeviceId.ToString());
+        AddValue(command, "@reporter_id", report.ReporterId.ToString());
+        AddValue(command, "@body", report.Body);
+        AddValue(command, "@reason", report.Reason);
+        AddTimestamp(command, "@sent_at", report.MessageSentAtUtc);
+        AddTimestamp(command, "@reported_at", report.ReportedAtUtc);
+        AddValue(command, "@status", ReportStatusNames.Of(report.Status));
+        AddValue(command, "@resolved_by", report.ResolvedBy?.ToString());
+        AddTimestamp(command, "@resolved_at", report.ResolvedAtUtc);
+        AddValue(command, "@resolution_note", report.ResolutionNote);
+    }
 
     public Task<IReadOnlyList<MessageReportRecord>> ListForChannelAsync(Guid channelId, int limit, CancellationToken cancellationToken) =>
         ReadManyAsync(

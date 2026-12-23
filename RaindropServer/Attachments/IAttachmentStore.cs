@@ -54,7 +54,11 @@ public interface IAttachmentStore
     /// <summary>Marks deleted every upload not attached to a message and created before <paramref name="createdBeforeUtc"/>.</summary>
     Task<int> ExpirePendingAsync(DateTime createdBeforeUtc, DateTime deletedAtUtc, CancellationToken cancellationToken);
 
-    /// <summary>Up to <paramref name="limit"/> deleted attachments whose files are still to be removed.</summary>
+    /// <summary>
+    /// Up to <paramref name="limit"/> deleted attachments whose files are still to be removed. Not those a
+    /// report holds the key of: they stay until it is erased
+    /// (<see cref="Channels.Text.IMessageReportStore.EraseFileKeysAsync"/>).
+    /// </summary>
     Task<IReadOnlyList<AttachmentRecord>> ListDeletedAsync(int limit, CancellationToken cancellationToken);
 
     /// <summary>Forgets an attachment entirely, once its file is gone.</summary>

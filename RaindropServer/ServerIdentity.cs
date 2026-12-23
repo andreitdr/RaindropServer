@@ -160,4 +160,11 @@ public sealed record ServerIdentity(
     /// <c>message_report_updated</c> event.
     /// </summary>
     public const string ReportsCapability = "moderation.reports.v1";
+
+    /// <summary>
+    /// A report can reveal the keys of the message's files, so administrators can open them:
+    /// <c>ReportMessageRequest.revealed_files</c>, <c>MessageReport.files</c> and
+    /// <c>DownloadRequest.report_id</c>. A message of files with no caption can be reported too.
+    /// </summary>
+    public const string ReportFilesCapability = "moderation.report_files.v1";
 }

@@ -238,6 +238,8 @@ Registers:
 - `ChannelOptions`
 - `ChannelService`
 - the text channel module: `TextChannelModule` as an `IChannelModule`, plus `TextChannelService`
+- `MessageReportService`, and `ReportFileKeySweeper`, the hourly hosted service that erases the keys of
+  reported files
 - the default `IMessageDeletionListener` (`ArchivingMessageDeletionListener`), added with
   `TryAddEnumerable` so plugin listeners run beside it. See
   [Messages](messages.md#the-deleted-message-archive).

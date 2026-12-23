@@ -220,6 +220,7 @@ public abstract partial class RelationalDatabaseDriver : IDatabaseDriver
         "raindrop_mls_group_bans",
         "raindrop_encrypted_messages",
         "raindrop_message_reports",
+        RelationalMessageReportStore.FilesTable,
         "raindrop_attachments",
         "raindrop_read_markers",
         "raindrop_notification_mutes",

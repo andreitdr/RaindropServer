@@ -304,6 +304,7 @@ public static class ServiceCollectionExtensions
         services.TryAddEnumerable(ServiceDescriptor.Singleton<IChannelModule, TextChannelModule>());
         services.TryAddSingleton<TextChannelService>();
         services.TryAddSingleton<MessageReportService>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IHostedService, ReportFileKeySweeper>());
         services.TryAddSingleton<MessageUpdateService>();
         services.TryAddSingleton<TypingService>();
         services.TryAddSingleton<MessagePinService>();

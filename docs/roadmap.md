@@ -26,7 +26,7 @@ useful end to end:
 | Disappearing messages | `SetDisappearingMessages` (capability `messages.disappearing.v1`): a text or direct channel can make messages disappear after a day, a week or four weeks, set with `manage_messages` (or by either member of a direct channel). Each message sent afterwards carries its own `expires_at`; a sweep every 30 seconds removes expired ones with their updates, files and pins, tombstones included, and clients erase their copies by their own clock. Plaintext is refused while a timer is on; reports are kept. Known limit: members can still copy or screenshot | [Messages](messages.md#disappearing-messages) |
 | Channel order, categories and topics | Channels in an order the server keeps, up to 50 categories, and a topic of up to 1024 characters per channel, all changed with `rename_channels` (capability `channels.layout.v1`) | [Channels](channels.md#order-categories-and-topics) |
 | Edits, reactions and replies | Encrypted message updates the server stores apart from messages and cannot tell apart (`SendMessageUpdate`, `DeleteMessageUpdate`, `ListMessageUpdates`, `messages.updates.v1`), with per-message limits; replies are an ordinary message with a target inside the encryption. History pages are also cut by size | [Messages](messages.md#edits-reactions-and-replies) |
-| Report moderation | `ListReports` paged and filtered by status, `ResolveReport` and `message.report_updated` (capability `moderation.reports.v1`), console `report-resolve` and `report-dismiss`; administrators review reports in the client and on the owner dashboard (Reports page) | [Messages](messages.md#reporting-an-encrypted-message) |
+| Report moderation | `ListReports` paged and filtered by status, `ResolveReport` and `message.report_updated` (capability `moderation.reports.v1`), console `report-resolve` and `report-dismiss`; administrators review reports in the client and on the owner dashboard (Reports page), and open a reported message's files in the client when the reporter's app revealed their keys (`moderation.report_files.v1`), until a week after the report closes | [Messages](messages.md#reporting-an-encrypted-message) |
 | Encrypted messages | `SendEncryptedMessage` for MLS ciphertext, plus the report path that proves a reported message's text with the author's attestation | [Messages](messages.md#reporting-an-encrypted-message) |
 | Attachments | Streamed, resumable uploads and downloads, owner-set size/type rules, local-folder storage, orphan cleanup, encrypted thumbnails, cancel | [Attachments](attachments.md) |
 | Voice | Group calls on a LiveKit sidecar, join/leave, mute/deafen, server-wide mute for everyone, the signalling relay, permission watching, startup/shutdown reconciliation, SFrame-encrypted media (`e2ee.voice.v1`) | [Voice](voice.md) |
@@ -71,10 +71,6 @@ each channel's MLS group through this delivery service. See
 ### Voice
 - **Voice transports other than LiveKit.** `IVoiceTransport` is the seam, and LiveKit is the only
   implementation; without one registered, voice channels report themselves unavailable.
-
-### Moderation of encrypted content
-- **Revealing a reported message's files.** A report proves the text; the attachments on a reported
-  message cannot be revealed to moderators yet. [Attachments](attachments.md)
 
 ### Protocol and storage
 - **Event replay / resume.** A client that reconnects gets `ready` and re-reads state; nothing is

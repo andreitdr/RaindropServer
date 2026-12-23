@@ -1,3 +1,4 @@
+using RaindropServer.Attachments;
 using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.Users;
@@ -14,6 +15,7 @@ namespace RaindropServer.Dashboard;
 /// <param name="Status"><c>open</c>, <c>resolved</c> or <c>dismissed</c>.</param>
 /// <param name="ResolvedBy">Who closed it; null while open, or when the owner did.</param>
 /// <param name="CanDelete">Whether the message is still there, and not a direct one.</param>
+/// <param name="Files">The files the message carried; empty for none.</param>
 public sealed record DashboardReport(
     Guid ReportId,
     Guid AuthorId,
@@ -31,7 +33,17 @@ public sealed record DashboardReport(
     string? ResolvedBy,
     DateTime? ResolvedAtUtc,
     string? ResolutionNote,
-    bool CanDelete);
+    bool CanDelete,
+    IReadOnlyList<DashboardReportFile> Files);
+
+/// <summary>
+/// A file of a reported message, for the owner to know about. The dashboard cannot open one: that takes its key,
+/// which stays on the server, and an administrator's app.
+/// </summary>
+/// <param name="Extension">As declared when it was uploaded; empty for none.</param>
+/// <param name="Bytes">The file's own size.</param>
+/// <param name="CanOpen">Whether an administrator can still open it in the app.</param>
+public sealed record DashboardReportFile(string Extension, long Bytes, bool CanOpen);
 
 /// <param name="NextCursor">For the page after this one; null on the last.</param>
 public sealed record DashboardReportPage(IReadOnlyList<DashboardReport> Reports, string? NextCursor);
@@ -162,7 +174,12 @@ public sealed class DashboardReports
             report.ResolvedBy is null ? null : closer?.Username ?? report.ResolvedBy.ToString(),
             report.ResolvedAtUtc,
             report.ResolutionNote,
-            message is { IsDeleted: false });
+            message is { IsDeleted: false },
+            (report.Files ?? [])
+                .Where(file => file.Kind == AttachmentNames.FileKind)
+                .Select(file => new DashboardReportFile(
+                    file.Extension, AttachmentFormat.PlaintextLength(file.CiphertextSize) ?? 0, file.Key is not null))
+                .ToList());
     }
 
     /// <summary>Accounts and channels, each read once however many reports on a page name it.</summary>
