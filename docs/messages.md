@@ -50,7 +50,8 @@ An encrypted `ChannelMessage` has no `Content`. Instead it carries `Ciphertext`,
   `ArchivingMessageDeletionListener` skips a message with no `Content`.
 - **Forward-only history.** A device can decrypt only what was sent after it joined the channel's
   group, and keeps the plaintext in its own encrypted store. Nothing, the server included, can give a
-  new device the keys to older messages.
+  new device the keys to older messages. Another of the person's own devices can hand it the plaintext it
+  holds, directly, without the server ([Device sync](../../RaindropClient/docs/device-sync.md)).
 
 ### Reporting an encrypted message
 
@@ -356,7 +357,7 @@ On top of the [channel error codes](channels.md#error-codes): `invalid_message`,
 `device_required`, `invalid_mls_message`, `wrong_group`, `group_not_found`, `stale_epoch`, and for
 reports `not_encrypted`, `invalid_attestation`, `invalid_reason`, `report_not_found`, `invalid_report_status`, and for updates `too_many_updates` and
 `update_not_found`, and for pins `too_many_pins`, and for disappearing messages `invalid_disappearing_time`. A message carrying files can also
-be refused with the [attachment error codes](attachments.md#api) (`attachments_disabled`,
+be refused with the [attachment error codes](attachments.md#attachment-api) (`attachments_disabled`,
 `too_many_attachments`, `attachment_not_found`, `attachment_already_sent`, `upload_incomplete`,
 `invalid_attachment`).
 

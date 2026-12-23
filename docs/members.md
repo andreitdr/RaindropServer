@@ -111,7 +111,7 @@ the real defence.
 Invites are how an invite-only server (`users.registration` `invite`) lets people in. They need
 `create_invites`.
 
-- **Codes** ([`InviteCodes`](../RaindropServer/Members/InviteCodes.cs)): 16 characters of Crockford base32 in
+- **Codes** ([`InviteCodes`](../RaindropServer/Members/ModerationService.cs)): 16 characters of Crockford base32 in
   groups of four, such as `7K3M-QX2R-9TBD-W4HN` (80 bits). The server stores only the SHA-256 hex of the
   *normalised* code (case, spaces and dashes ignored; `O` is read as `0`, `I` and `L` as `1`), so the code is
   returned **once**, by `CreateInvite`, and cannot be shown again.
@@ -186,7 +186,7 @@ the owner did it at the console or dashboard) and `Invite` is
 Error codes: `invalid_session`, `missing_permission`, `member_not_found` (`NOT_FOUND`),
 `cannot_remove_member` and `banned` / `invite_required` / `invite_invalid` (`PERMISSION_DENIED`),
 `invalid_removal`, `invalid_invite`, `profile_too_large` and `too_many_profiles` (`INVALID_ARGUMENT`), and `removed_from_server` ending an event stream.
-See [errors](../../RaindropProto/docs/errors.md#removing-members-and-invites).
+See [errors](../../RaindropProto/docs/errors.md#reasons).
 
 ### Domain contracts
 
