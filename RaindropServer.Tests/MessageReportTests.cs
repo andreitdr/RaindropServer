@@ -13,8 +13,12 @@ using Proto = RaindropServer.Grpc.Protocol;
 namespace RaindropServer.Tests;
 
 /// <summary>Reports in the store: paging, filters and status changes, on every database under test.</summary>
+[Collection(SharedReports)]
 public class MessageReportStoreTests
 {
+    /// <summary>Tests adding reports to the shared databases run one after another: this class pages through and counts them all.</summary>
+    internal const string SharedReports = "Reports in the shared databases";
+
     [Theory]
     [MemberData(nameof(TestDatabases.Providers), MemberType = typeof(TestDatabases))]
     public async Task Lists_newest_first_by_channel_and_status_and_pages_through_ties(string provider)
@@ -33,6 +37,13 @@ public class MessageReportStoreTests
             await store.AddAsync(report, default);
         }
 
+        // PostgreSQL and SQL Server are shared, so other tests' reports are there too; these two are on SQLite as well.
+        var (otherOpen, otherClosed) = (Report(Guid.NewGuid(), at), Report(Guid.NewGuid(), at.AddMinutes(4)));
+        await store.AddAsync(otherOpen, default);
+        await store.AddAsync(otherClosed, default);
+        await store.SetStatusAsync(otherClosed.ReportId, ReportStatus.Resolved, null, at, null, default);
+        var own = reports.Select(r => r.ReportId).ToHashSet();
+
         var all = await store.ListAsync(here, [], null, 100, default);
         Assert.Equal(reports.Where(r => r.ChannelId == here).Count(), all.Count);
         Assert.All(all, r => Assert.Equal(here, r.ChannelId));
@@ -49,7 +60,8 @@ public class MessageReportStoreTests
             cursor = new MessageCursor(page[^1].ReportedAtUtc, page[^1].ReportId);
         }
 
-        Assert.Equal(reports.Select(r => r.ReportId).Order(), seen.Select(r => r.ReportId).Order());
+        Assert.Equal(own.Order(), seen.Select(r => r.ReportId).Where(own.Contains).Order());
+        Assert.Equal(seen.Count, seen.Select(r => r.ReportId).Distinct().Count());
         Assert.Equal(seen.OrderByDescending(r => r.ReportedAtUtc).ThenByDescending(r => r.ReportId.ToString()).Select(r => r.ReportId),
             seen.Select(r => r.ReportId));
 
@@ -61,14 +73,16 @@ public class MessageReportStoreTests
         Assert.False(await store.SetStatusAsync(Guid.NewGuid(), ReportStatus.Resolved, by, when, null, default));
 
         Assert.DoesNotContain(await store.ListAsync(null, [ReportStatus.Open], null, 100, default), r => r.ReportId == closed.ReportId);
-        var found = Assert.Single(await store.ListAsync(null, [ReportStatus.Resolved, ReportStatus.Dismissed], null, 100, default));
+        var found = Assert.Single(await store.ListAsync(null, [ReportStatus.Resolved, ReportStatus.Dismissed], null, 100, default),
+            r => own.Contains(r.ReportId));
         Assert.Equal(closed.ReportId, found.ReportId);
         Assert.Equal(ReportStatus.Dismissed, found.Status);
         Assert.Equal(by, found.ResolvedBy);
         Assert.Equal(when, found.ResolvedAtUtc);
         Assert.Equal("fine", found.ResolutionNote);
 
-        // Counted by status. Other tests share the database, so only what this one changes is compared.
+        // Counted by status. Only what this test changes is compared: the collection keeps the others from
+        // adding reports meanwhile.
         var openBefore = await store.CountAsync(ReportStatus.Open, default);
         var dismissedBefore = await store.CountAsync(ReportStatus.Dismissed, default);
 

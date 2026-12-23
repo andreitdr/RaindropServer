@@ -17,6 +17,7 @@ using Proto = RaindropServer.Grpc.Protocol;
 namespace RaindropServer.Tests;
 
 /// <summary>A report's files in the store, on every database under test.</summary>
+[Collection(MessageReportStoreTests.SharedReports)]
 public class ReportFileStoreTests
 {
     private static ReportedFile File(byte[]? key, string extension = "png") =>
