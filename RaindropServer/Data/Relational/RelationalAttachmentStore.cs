@@ -209,7 +209,14 @@ internal sealed class RelationalAttachmentStore : RelationalStore, IAttachmentSt
 
     public Task<IReadOnlyList<AttachmentRecord>> ListDeletedAsync(int limit, CancellationToken cancellationToken) =>
         ReadManyAsync(
-            Driver.ApplyRowLimit($"SELECT {Columns} FROM {Table} WHERE state = @deleted ORDER BY deleted_at, attachment_id", "@limit"),
+            Driver.ApplyRowLimit(
+                $"""
+                 SELECT {Columns} FROM {Table}
+                 WHERE state = @deleted AND NOT EXISTS (
+                     SELECT 1 FROM {RelationalMessageReportStore.FilesTable} held
+                     WHERE held.attachment_id = {Table}.attachment_id AND held.file_key IS NOT NULL)
+                 ORDER BY deleted_at, attachment_id
+                 """, "@limit"),
             command =>
             {
                 AddValue(command, "@deleted", Deleted);

@@ -20,7 +20,8 @@ public static class SchemaMigrations
         new Migration0008MemberProfiles(),
         new Migration0009DisappearingMessages(),
         new Migration0010ReportStatus(),
-        new Migration0011IdentityReplacement()
+        new Migration0011IdentityReplacement(),
+        new Migration0012ReportFiles()
     ]);
 
     /// <summary>

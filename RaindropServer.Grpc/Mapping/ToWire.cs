@@ -242,6 +242,21 @@ internal static class ToWire
         if (report.ResolutionNote is { } note)
             wire.ResolutionNote = note;
 
+        foreach (var file in report.Files ?? [])
+        {
+            var reported = new Proto.ReportedFile
+            {
+                AttachmentId = Text(file.AttachmentId),
+                Kind = AttachmentKind(file.Kind),
+                Extension = file.Extension,
+                CiphertextSize = file.CiphertextSize,
+                CiphertextSha256 = Bytes(file.CiphertextSha256)
+            };
+            if (file.Key is { } key)
+                reported.Key = Bytes(key);
+            wire.Files.Add(reported);
+        }
+
         return wire;
     }
 

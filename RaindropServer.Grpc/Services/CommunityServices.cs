@@ -427,7 +427,10 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
                 request.Attestation.ToByteArray(),
                 request.HasReason ? request.Reason : null,
                 attested,
-                OptionalId(request.HasUpdateId, request.UpdateId, "update_id")),
+                OptionalId(request.HasUpdateId, request.UpdateId, "update_id"),
+                request.RevealedFiles
+                    .Select(file => new RevealedFile(Id(file.AttachmentId, "attachment_id"), file.Key.ToByteArray()))
+                    .ToList()),
             context.CancellationToken);
 
         return new Proto.ReportMessageResponse { Report = report.ToProto() };

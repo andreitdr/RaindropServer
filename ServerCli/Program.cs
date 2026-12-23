@@ -187,7 +187,7 @@ services.AddSingleton(new ServerIdentity(
         .. config.Notifications.Enabled ? [ServerIdentity.NotificationsCapability] : Array.Empty<string>(),
         ServerIdentity.HistoryAroundCapability, ServerIdentity.MessageUpdatesCapability, ServerIdentity.TypingCapability,
         ServerIdentity.PinsCapability, ServerIdentity.ChannelLayoutCapability, ServerIdentity.ProfilesCapability,
-        ServerIdentity.DisappearingMessagesCapability, ServerIdentity.ReportsCapability,
+        ServerIdentity.DisappearingMessagesCapability, ServerIdentity.ReportsCapability, ServerIdentity.ReportFilesCapability,
         .. config.Channels.AllowDirectMessages ? [ServerIdentity.DirectMessagesCapability] : Array.Empty<string>()
     ]
 });
@@ -520,8 +520,10 @@ async Task PrintVoiceCallsAsync()
 async Task PrintReportsAsync(string[] words)
 {
     var all = words.Length > 1 && words[1].Equals("all", StringComparison.OrdinalIgnoreCase);
-    var reports = await server.Services.GetRequiredService<IMessageReportStore>().ListAsync(
+    var reportStore = server.Services.GetRequiredService<IMessageReportStore>();
+    var reports = await reportStore.ListAsync(
         null, all ? [] : [ReportStatus.Open], null, 20, CancellationToken.None);
+    var files = await reportStore.ListFilesAsync(reports.Select(report => report.ReportId).ToList(), CancellationToken.None);
     if (reports.Count == 0)
     {
         Console.WriteLine(all ? "  no messages have been reported" : "  no open reports ('reports all' shows the closed ones)");
@@ -537,6 +539,12 @@ async Task PrintReportsAsync(string[] words)
         Console.WriteLine($"  {report.ReportedAtUtc:u}  [{ReportStatusNames.Of(report.Status)}]  {place}  " +
                           $"{author?.Username ?? report.AuthorId.ToString()} (reported by {reporter?.Username ?? report.ReporterId.ToString()})");
         Console.WriteLine($"      \"{report.Body}\"" + (report.Reason is null ? "" : $"  — {report.Reason}"));
+
+        if (files.TryGetValue(report.ReportId, out var carried))
+            Console.WriteLine("      files: " + string.Join(", ", carried
+                .Where(file => file.Kind == AttachmentNames.FileKind)
+                .Select(file => file.Extension.Length == 0 ? "no type" : $".{file.Extension}")) +
+                (carried.Any(file => file.Key is not null) ? "  (administrators can open them in the app)" : ""));
 
         if (report.Status != ReportStatus.Open)
         {

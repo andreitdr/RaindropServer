@@ -36,7 +36,7 @@ CreateUpload ──► uploading ──Upload stream(s)──► CompleteUpload 
                       │                                               │                               │
                       └──────── CancelUpload, or pendingUploadExpiryHours ──► deleted ◄── message or channel deleted
                                                                                     │
-                                                                 AttachmentMaintenanceService removes the file
+                                        AttachmentMaintenanceService removes the file (not while a report holds its key)
 ```
 
 1. **Create** (`CreateUpload`) — resolves the channel (404 when hidden, as for
@@ -68,18 +68,20 @@ CreateUpload ──► uploading ──Upload stream(s)──► CompleteUpload 
    ciphertext_size, ciphertext_sha256}` in history and in `message_created`; the server-streaming
    `Download` sends the ciphertext to anybody who can see the channel (the uploader alone, before it is
    sent): a `DownloadHeader {ciphertext_size, offset}`, then data frames, from the requested `offset` — how
-   a client resumes, appending to what it already has (`invalid_offset` past the end). Everything
+   a client resumes, appending to what it already has (`invalid_offset` past the end). With `report_id`,
+   an administrator reads a reported file instead (see [Reports](#reports)). Everything
    else — an unknown id, a hidden channel, somebody else's unsent upload — is the same
    `attachment_not_found`, so ids cannot be probed.
 7. **Delete** — `AttachmentDeletionListener` (an `IMessageDeletionListener`) marks a deleted message's
    files, or a deleted channel's, `deleted`. That is quick and idempotent, as the fail-closed deletion
-   seam requires. `AttachmentMaintenanceService` then removes the files and the rows. Attachments are
+   seam requires. `AttachmentMaintenanceService` then removes the files and the rows, except those a
+   report still holds the key of (`ListDeletedAsync` skips them). Attachments are
    **not** copied into the deleted-message archive: they are ciphertext whose key went with the message.
 
 `AttachmentMaintenanceService` runs at startup and every `MaintenanceInterval` (10 minutes): it expires
 uploads older than `pendingUploadExpiryHours` that were never sent, removes the files of `deleted`
-records, and — at startup and daily — removes stored files no record points at (left by a crash between
-writing and recording), once they are older than the upload expiry.
+records (unless a report holds the key), and — at startup and daily — removes stored files no record
+points at (left by a crash between writing and recording), once they are older than the upload expiry.
 
 ## Storage
 
@@ -119,8 +121,11 @@ A message that carries files is attested under `raindrop/message-attestation/v2`
 of its ciphertext's SHA-256. A report of such a message sends `attachments: [{attachmentId,
 ciphertextSha256}]`; the server verifies the v2 signature **and** that those are the files stored with
 the message, so a reporter cannot pair the author's words with a different file. See
-[Messages](messages.md#reporting-an-encrypted-message). Showing administrators the reported files
-themselves, by revealing their keys, is not implemented yet.
+[Messages](messages.md#reporting-an-encrypted-message).
+
+A report can also reveal the files' keys (capability `moderation.report_files.v1`). An administrator then
+downloads a file with `Download`'s `report_id` and decrypts it in the app; the server never does. The file
+is kept until the key is erased, 7 days after the report is closed.
 
 ## Attachment API
 
@@ -134,7 +139,7 @@ All authenticated. `raindrop.v1.AttachmentService`:
 | `GetUploadStatus` | `{attachment_id}` → `UploadStatus` |
 | `CompleteUpload` | `{attachment_id, ciphertext_sha256}` → `UploadStatus` |
 | `CancelUpload` | `{attachment_id}` → `{attachment_id}` |
-| `Download` *(server stream)* | `{attachment_id, offset}` → `DownloadHeader {ciphertext_size, offset}`, then `data` frames |
+| `Download` *(server stream)* | `{attachment_id, offset, report_id?}` → `DownloadHeader {ciphertext_size, offset}`, then `data` frames |
 
 `UploadStatus` is `{attachment_id, state, ciphertext_size, received_size, frame_bytes, expires_at}`, its
 state the enum `UploadState` (`UPLOADING`, `UPLOADED`, `ATTACHED`). See RaindropProto's
@@ -163,7 +168,8 @@ rules end to end over a real folder (permissions, policy refusals, chunk order a
 who may download, deletion and orphan removal); and the v2 attestation bytes against a golden vector the
 client checks too. `GrpcTests.cs` covers the streams over a real gRPC client: an upload in frames that
 straddle chunks, resumed after an offset mismatch, completed, and downloaded from an offset; an oversized
-frame; and a download of an id the caller cannot reach.
+frame; and a download of an id the caller cannot reach. `ReportFilesTests.cs` covers reported files: the
+store on every database, keeping and erasing keys, and who may open one.
 
 ## Related
 

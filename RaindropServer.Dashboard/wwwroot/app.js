@@ -1168,7 +1168,8 @@ function reportCard(report) {
 
   return h("article", { class: "card report" },
     h("h3", { text: `${author} in ${place}` }),
-    h("blockquote", { text: report.body }),
+    report.body ? h("blockquote", { text: report.body }) : h("p", { class: "muted", text: "The message had no text." }),
+    report.files.length ? h("p", { text: filesLine(report.files) }) : null,
     report.reason ? h("p", { text: `Reason: ${report.reason}` }) : null,
     h("p", { class: "muted", text: `Reported by ${report.reporter ?? "somebody who left"} · ${when(report.reportedAtUtc)} · sent ${when(report.messageSentAtUtc)}` }),
     open ? null : h("p", { class: "muted", text: closedLine(report) }),
@@ -1176,6 +1177,16 @@ function reportCard(report) {
       h("span", { text: acted }),
       open ? h("button", { type: "button", text: "Mark resolved", onclick: () => setReportStatus(report, "resolved") }) : null) : null,
     form ? reportForm(report, form) : reportActions(report, open));
+}
+
+// What a reported message carried. Files are opened in the app, by an administrator: never here.
+function filesLine(files) {
+  const list = files.map((file) => `${file.extension ? `.${file.extension}` : "no type"} (${bytes(file.bytes)})`).join(", ");
+  const label = files.length === 1 ? "1 file" : `${files.length} files`;
+  const open = files.some((file) => file.canOpen)
+    ? `An administrator can open ${files.length === 1 ? "it" : "them"} in the app, under Reported messages.`
+    : `${files.length === 1 ? "It" : "They"} cannot be opened from this report.`;
+  return `${label}: ${list}. ${open}`;
 }
 
 function closedLine(report) {

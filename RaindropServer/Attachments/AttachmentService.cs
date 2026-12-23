@@ -282,9 +282,28 @@ public sealed class AttachmentService : IMessageAttachments
                 throw NotFound(attachmentId);
         }
 
+        return (attachment, await OpenStoredAsync(attachment, cancellationToken));
+    }
+
+    /// <summary>
+    /// Opens a reported file's ciphertext, whether its message is still there or not. Checks nothing about the
+    /// caller: <see cref="MessageReportService.RequireFileAsync"/> has to have let them through first.
+    /// </summary>
+    public async Task<(AttachmentRecord Attachment, Stream Content)> OpenForReportAsync(
+        Guid attachmentId, CancellationToken cancellationToken)
+    {
+        var attachment = await _store.FindAsync(attachmentId, cancellationToken);
+        if (attachment?.State is not (AttachmentState.Attached or AttachmentState.Deleted))
+            throw NotFound(attachmentId);
+
+        return (attachment, await OpenStoredAsync(attachment, cancellationToken));
+    }
+
+    private async Task<Stream> OpenStoredAsync(AttachmentRecord attachment, CancellationToken cancellationToken)
+    {
         try
         {
-            return (attachment, await _storage.OpenReadAsync(attachment.StorageKey, cancellationToken));
+            return await _storage.OpenReadAsync(attachment.StorageKey, cancellationToken);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {

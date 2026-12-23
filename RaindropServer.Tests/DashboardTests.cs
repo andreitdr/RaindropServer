@@ -7,6 +7,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
+using RaindropServer.Attachments;
 using RaindropServer.Channels;
 using RaindropServer.Channels.Text;
 using RaindropServer.Configuration;
@@ -646,7 +647,10 @@ public class DashboardHttpTests
         var at = new DateTime(2026, 12, 1, 12, 0, 0, DateTimeKind.Utc);
         var report = new MessageReportRecord(Guid.NewGuid(), message.MessageId, channel.ChannelId, author.UserId,
             Guid.NewGuid(), reporter.UserId, "<b>revealed words</b>", "spam", at.AddMinutes(-5), at);
-        await store.AddAsync(report, default);
+        await store.AddAsync(report, [
+            new ReportedFile(Guid.NewGuid(), AttachmentNames.FileKind, "jpg", AttachmentFormat.CiphertextLength(2048), new byte[32], new byte[32]),
+            new ReportedFile(Guid.NewGuid(), AttachmentNames.ThumbnailKind, "jpg", 100, new byte[32], new byte[32])
+        ], default);
         var gone = MessageReportStoreTests.Report(Guid.NewGuid(), at.AddMinutes(1));
         await store.AddAsync(gone, default);
 
@@ -666,6 +670,13 @@ public class DashboardHttpTests
         Assert.Equal("active", open[1].GetProperty("authorState").GetString());
         Assert.Equal("<b>revealed words</b>", open[1].GetProperty("body").GetString());
         Assert.True(open[1].GetProperty("canDelete").GetBoolean());
+
+        // What it carried, without its preview, and never the key.
+        var file = Assert.Single(open[1].GetProperty("files").EnumerateArray());
+        Assert.Equal(["bytes", "canOpen", "extension"], file.EnumerateObject().Select(p => p.Name).Order());
+        Assert.Equal(2048, file.GetProperty("bytes").GetInt64());
+        Assert.True(file.GetProperty("canOpen").GetBoolean());
+        Assert.Empty(open[0].GetProperty("files").EnumerateArray());
         Assert.Equal("invalid_query", await CodeOf(await browser.GetAsync("/api/reports?tab=everything")));
         Assert.Equal("invalid_cursor", await CodeOf(await browser.GetAsync("/api/reports?before=nonsense")));
 

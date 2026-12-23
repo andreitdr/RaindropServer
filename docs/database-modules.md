@@ -119,7 +119,8 @@ read), `raindrop_message_reports` (reported encrypted messages, with the text th
 [migrations](#schema-migrations) rather than the baseline, `raindrop_server_bans` and `raindrop_invites` and
 `raindrop_invite_uses` ([kick, ban and invites](members.md#removing-members-kick-and-ban)) and
 `raindrop_message_updates` ([edits and reactions](messages.md#edits-reactions-and-replies)),
-`raindrop_message_pins` ([pinned messages](messages.md#pinned-messages)) and `raindrop_channel_categories`
+`raindrop_message_pins` ([pinned messages](messages.md#pinned-messages)), `raindrop_report_files`
+([reported files](messages.md#reporting-an-encrypted-message)) and `raindrop_channel_categories`
 ([categories](channels.md#order-categories-and-topics); the same migration adds `sort_order`, `category_id` and
 `topic` columns to `raindrop_channels`) and `raindrop_member_blocks` ([direct messages](channels.md#direct-messages);
 the same migration adds `direct_a` and `direct_b` columns to `raindrop_channels`) and
@@ -129,7 +130,8 @@ add columns to existing tables (`disappear_after_seconds` on `raindrop_channels`
 
 `CreateDeviceStore`, `CreateMlsGroupStore`, `CreateKeyPackageStore`,
 `CreateWelcomeStore` and `CreateMessageReportStore` have **default interface implementations** that throw
-`NotSupportedException` (as do `IMessageReportStore.CountAsync` and the other report methods added since), so a third-party driver written before end-to-end encryption still loads; it
+`NotSupportedException` (as do `IMessageReportStore.CountAsync` and the other report methods added since, except
+those for files, whose defaults keep none), so a third-party driver written before end-to-end encryption still loads; it
 fails only when those stores are used. `RelationalDatabaseDriver` implements both, so a driver deriving
 from it needs only their `CREATE TABLE` statements added to its DDL. The commit log's primary key
 `(channel_id, epoch)` is load-bearing: it is what refuses a second commit for an epoch.
@@ -231,7 +233,8 @@ SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (def
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
 enforces it). `All` holds `0001_server_bans`, `0002_invites`, `0003_clear_legacy_credentials`, `0004_message_updates`,
-`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`, `0009_disappearing_messages`, `0010_report_status` and `0011_identity_replacement` so far. A migration that creates a table must also have that table in
+`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`, `0009_disappearing_messages`, `0010_report_status`, `0011_identity_replacement`
+and `0012_report_files` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -272,6 +275,11 @@ fails otherwise.
   (`NOT NULL DEFAULT 0`) to `raindrop_user_identities`, so an identity reset before it reads as never reset.
   Replacing an identity writes across these, the identity, device, vault, authenticator and recovery-wait
   tables in one transaction (`RelationalIdentityReplacementStore.TrySwapAsync`).
+- `0012_report_files` creates `raindrop_report_files(report_id, position, attachment_id, kind, extension,
+  ciphertext_size, ciphertext_sha256, file_key NULL)`, primary key `(report_id, position)`, with an index on
+  `attachment_id`: one row per file of a reported message. A row with a `file_key` keeps the file from being
+  removed. `IMessageReportStore` gained `AddAsync(report, files)`, `ListFilesAsync` and `EraseFileKeysAsync`,
+  with defaults that keep no files, so an older driver still loads.
 
 `IDatabaseDriver` also gained `CreateIdentityReplacementStore` (`IIdentityReplacementStore`,
 `RelationalIdentityReplacementStore`; the same refusing default), and `CreateMemberProfileStore` (`IMemberProfileStore`, `RelationalMemberProfileStore`), with the

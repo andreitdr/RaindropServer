@@ -162,7 +162,10 @@ it has run, CPU used against its limit, memory against its limit, processes, and
 The **Reports** page is the owner's view of the [reported messages](messages.md#reporting-an-encrypted-message),
 the page of the console's `reports`. It lists the **Open** or **Closed** reports a page at a time, newest
 reported first, each with the reporter's and author's usernames, where the message was, the reason and the
-revealed text. Direct messages' text is shown too, as the console does. Each report can be:
+revealed text. Direct messages' text is shown too, as the console does. A report of a message with files also
+lists each one's extension and size and whether it can still be opened
+(`files: [{extension, bytes, canOpen}]`). The key is never sent here and the dashboard cannot open a file: an
+administrator does that in the app. Each report can be:
 
 - **resolved or dismissed**, with an optional note, or **reopened**;
 - **deleted** (the message itself, through `TextChannelService.DeleteFromConsoleAsync`);
@@ -247,6 +250,6 @@ issuing, listing and cancelling a recovery code that the server then accepts. `R
 `DashboardRoleTests`: the role endpoints refuse without a sign-in or the dashboard's own origin, and the
 owner creates, edits, assigns and deletes a role through them. `DashboardTests.cs` also covers the reports
 over HTTP, paging, a forged origin, and the audit log never holding the text. `MessageReportTests.cs` has
-the administrator-only rules and `CountAsync` on every database, and `MessagePinTests.cs` the owner's
+the administrator-only rules and `CountAsync` on every database, `ReportFilesTests.cs` the reported files, and `MessagePinTests.cs` the owner's
 deletion from outside an account. `DeviceAuthTests.cs` covers
 issuing by account id, listing, cancelling and lapsing against real `CompleteAuth` redemptions.
