@@ -187,8 +187,15 @@ public class ReportFilesTests
         public Proto.ReportMessageRequest Report(Sent sent, string body, params (Guid Id, byte[] Key)[] revealed)
         {
             var hash = SHA256.HashData(sent.Ciphertext);
+            return Report(sent, body, sent.Files.Select(id => (id.ToString("D"), hash)).ToArray(), revealed);
+        }
+
+        /// <summary>The same with the author's payload naming <paramref name="named"/>, whatever the message carries.</summary>
+        public Proto.ReportMessageRequest Report(
+            Sent sent, string body, (string Id, byte[] Hash)[] named, params (Guid Id, byte[] Key)[] revealed)
+        {
             var signed = MessageReportService.CanonicalWithFiles(sent.Message.ChannelId, "c1", 42, "files", body,
-                sent.Files.Select(id => new AttestedAttachment(id, hash)).ToList());
+                named.Select(file => new AttestedAttachment(file.Id, file.Hash)).ToList());
             var signer = new Ed25519Signer();
             signer.Init(forSigning: true, Key);
             signer.BlockUpdate(signed, 0, signed.Length);
@@ -199,9 +206,9 @@ public class ReportFilesTests
                 Type = "files", Attestation = ByteString.CopyFrom(signer.GenerateSignature()),
                 AttestedFiles = new Proto.AttestedFiles
                 {
-                    Attachments = { sent.Files.Select(id => new Proto.AttestedAttachment
+                    Attachments = { named.Select(file => new Proto.AttestedAttachment
                     {
-                        AttachmentId = id.ToString("D"), CiphertextSha256 = ByteString.CopyFrom(hash)
+                        AttachmentId = file.Id, CiphertextSha256 = ByteString.CopyFrom(file.Hash)
                     }) }
                 },
                 RevealedFiles = { revealed.Select(file => new Proto.RevealedFile
@@ -350,6 +357,54 @@ public class ReportFilesTests
         var report = await scene.ReportAsync(scene.Report(sent, "look"));
         Assert.Equal(2, report.Files.Count);
         Assert.All(report.Files, file => Assert.False(file.HasKey));
+    }
+
+    [Theory]
+    [InlineData("0b5e1c52-6c0e-4d0f-9a53-3f4f0d1f8a11")]
+    [InlineData("no such file")]
+    [InlineData("")]
+    public async Task Naming_a_file_that_is_not_there_does_not_keep_a_message_from_being_reported(string bogus)
+    {
+        await using var scene = await Scene.CreateAsync();
+        var sent = await scene.SendAsync();
+        var hash = SHA256.HashData(sent.Ciphertext);
+
+        // The picture is real, and shown to everybody; its preview is not.
+        var request = scene.Report(sent, "", [(sent.Files[0].ToString("D"), hash), (bogus, hash)], (sent.Files[0], FileKey));
+        request.RevealedFiles.Add(new Proto.RevealedFile { AttachmentId = bogus, Key = ByteString.CopyFrom(FileKey) });
+        var report = await scene.ReportAsync(request);
+
+        Assert.Equal(sent.Files.Select(id => id.ToString("D")), report.Files.Select(f => f.AttachmentId));
+        Assert.True(report.Files[0].HasKey);
+        Assert.False(report.Files[1].HasKey);
+        Assert.Equal(sent.Ciphertext, await scene.DownloadAsync(scene.OwnerToken, sent.Files[0], report.ReportId));
+
+        // Nor does a wrong hash for a file that is there: the report carries the server's.
+        var wrong = await scene.ReportAsync(scene.Report(sent, "look", [(sent.Files[0].ToString("D"), new byte[32])]));
+        Assert.Equal(hash, wrong.Files[0].CiphertextSha256.ToByteArray());
+
+        // The names are signed all the same: they cannot be changed on the way.
+        request.AttestedFiles.Attachments[1].AttachmentId = Guid.NewGuid().ToString("D");
+        Assert.Equal("invalid_attestation", await ReasonOf(() => scene.ReportAsync(request)));
+    }
+
+    [Fact]
+    public async Task Words_are_never_shown_with_another_message_s_files()
+    {
+        await using var scene = await Scene.CreateAsync();
+        var (sent, other) = (await scene.SendAsync(), await scene.SendAsync());
+        var hash = SHA256.HashData(sent.Ciphertext);
+        var others = other.Files.Select(id => (id.ToString("D"), hash)).ToArray();
+
+        // Genuinely signed for another message: its words stand, as a text message's would, without these files.
+        var report = await scene.ReportAsync(scene.Report(sent, "look", others, (sent.Files[0], FileKey)));
+        Assert.Equal("look", report.Body);
+        Assert.Empty(report.Files);
+        Assert.Equal("attachment_not_found", await ReasonOf(() =>
+            scene.DownloadAsync(scene.OwnerToken, sent.Files[0], report.ReportId)));
+
+        // With no words either, there is nothing to report.
+        Assert.Equal("invalid_message", await ReasonOf(() => scene.ReportAsync(scene.Report(sent, "", others))));
     }
 
     [Fact]

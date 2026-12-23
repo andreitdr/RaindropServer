@@ -91,9 +91,12 @@ proves who wrote it. `MessageReportService` does this.
   a different message the same device genuinely sent in the same channel.
 - **Messages with files** are attested under `"raindrop/message-attestation/v2\n"`: the v1 fields,
   then a 4-byte big-endian count of files and, for each in the message's order, its id (lower case, as
-  a length-prefixed field) and the 32 bytes of its ciphertext's SHA-256. The report carries
-  `attachments: [{attachmentId, ciphertextSha256}]`, and the server checks both the signature and that
-  those are the files stored with **this** message, so words cannot be paired with another file.
+  a length-prefixed field) and the 32 bytes of its ciphertext's SHA-256. The report carries them in
+  `attested_files`, ids exactly as the payload has them, because that text is what was signed.
+- **Which files go with the words.** The report has the message's files when the attestation names at least one
+  of them, or when the words are an edit's. Otherwise it is accepted without files, since the attestation may be
+  a genuine one of another message, whose words must not be shown with these files. Names that match nothing
+  (another id, no id at all) and hashes that differ are ignored, so naming a bogus file cannot block a report.
 - **Opening the files** (capability `moderation.report_files.v1`, always advertised,
   `ServerIdentity.ReportFilesCapability`). The reporter can reveal the 32-byte keys of the message's files and
   thumbnails in `revealed_files`, with an edit's report too. A key of another length is `invalid_attachment`;

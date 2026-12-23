@@ -601,7 +601,7 @@ public class AttestationWithFilesTests
     {
         var bytes = MessageReportService.CanonicalWithFiles(
             Guid.Parse("6f1c2d3e-4a5b-4c6d-8e7f-001122334455"), "c1", 1_700_000_000_000, "files", "hi",
-            [new AttestedAttachment(Guid.Parse("0f8fad5b-d9cb-469f-a165-70867728950e"), Enumerable.Range(0, 32).Select(i => (byte)i).ToArray())]);
+            [new AttestedAttachment("0f8fad5b-d9cb-469f-a165-70867728950e", Enumerable.Range(0, 32).Select(i => (byte)i).ToArray())]);
 
         var context = "raindrop/message-attestation/v2\n"u8.ToArray();
         Assert.Equal(context, bytes[..context.Length]);
@@ -611,5 +611,5 @@ public class AttestationWithFilesTests
     [Fact]
     public void A_file_without_a_whole_hash_is_refused() =>
         Assert.Equal("invalid_attestation", Assert.Throws<ApiException>(() => MessageReportService.CanonicalWithFiles(
-            Guid.NewGuid(), "c1", 0, "files", "", [new AttestedAttachment(Guid.NewGuid(), new byte[31])])).Code);
+            Guid.NewGuid(), "c1", 0, "files", "", [new AttestedAttachment(Guid.NewGuid().ToString("D"), new byte[31])])).Code);
 }

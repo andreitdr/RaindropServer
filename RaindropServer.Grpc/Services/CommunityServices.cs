@@ -414,7 +414,7 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
     {
         // Present — even empty — is what makes this a v2 attestation, so absent has to stay null.
         var attested = request.AttestedFiles?.Attachments
-            .Select(file => new AttestedAttachment(Id(file.AttachmentId, "attachment_id"), file.CiphertextSha256.ToByteArray()))
+            .Select(file => new AttestedAttachment(file.AttachmentId, file.CiphertextSha256.ToByteArray()))
             .ToList();
 
         var report = await _reports.ReportAsync(context.Session(),
@@ -428,8 +428,10 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
                 request.HasReason ? request.Reason : null,
                 attested,
                 OptionalId(request.HasUpdateId, request.UpdateId, "update_id"),
+                // Named by the author too: one that is not even an id matches no file, and is ignored like it.
                 request.RevealedFiles
-                    .Select(file => new RevealedFile(Id(file.AttachmentId, "attachment_id"), file.Key.ToByteArray()))
+                    .Select(file => new RevealedFile(
+                        Guid.TryParse(file.AttachmentId, out var id) ? id : Guid.Empty, file.Key.ToByteArray()))
                     .ToList()),
             context.CancellationToken);
 

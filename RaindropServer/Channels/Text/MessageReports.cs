@@ -182,9 +182,12 @@ public record ReportMessageRequest(
 public record RevealedFile(Guid AttachmentId, byte[] Key);
 
 /// <summary>A file named in a message's attestation.</summary>
-/// <param name="AttachmentId">The file's id on this server.</param>
+/// <param name="AttachmentId">
+/// The file's id exactly as the author's payload names it, since that text is what was signed. An author can
+/// write anything there, so it may be no file of the message's, or no id at all.
+/// </param>
 /// <param name="CiphertextSha256">SHA-256 of its encrypted bytes, as the sender computed it.</param>
-public record AttestedAttachment(Guid AttachmentId, byte[] CiphertextSha256);
+public record AttestedAttachment(string AttachmentId, byte[] CiphertextSha256);
 
 public record MessageReportSummary(
     Guid ReportId,
@@ -316,7 +319,7 @@ public sealed class MessageReportService
             throw ApiException.BadRequest("not_encrypted",
                 "That message is not end-to-end encrypted; the server already has its text.");
 
-        var stored = await StoredFilesAsync(message.MessageId, cancellationToken);
+        var stored = FilesWith(request, await StoredFilesAsync(message.MessageId, cancellationToken));
 
         // Files can be sent without a caption, and then there is no text to reveal.
         if (request.Body is null || (request.Body.Length == 0 && stored.Count == 0) ||
@@ -347,8 +350,6 @@ public sealed class MessageReportService
             throw ApiException.BadRequest("invalid_attestation",
                 "That text is not proven to be what the author's device wrote.");
 
-        if (request.Attachments is { Count: > 0 } named)
-            RequireFilesOf(stored, named);
         var files = Reveal(stored, request.RevealedFiles ?? []);
 
         var report = new MessageReportRecord(
@@ -525,7 +526,7 @@ public sealed class MessageReportService
             if (attachment.CiphertextSha256 is not { Length: 32 })
                 throw ApiException.BadRequest("invalid_attestation", "Every attested file needs its 32-byte SHA-256.");
 
-            Field(output, attachment.AttachmentId.ToString("D"));
+            Field(output, attachment.AttachmentId.ToLowerInvariant());
             output.AddRange(attachment.CiphertextSha256);
         }
 
@@ -587,20 +588,21 @@ public sealed class MessageReportService
         new(file.AttachmentId, file.Kind, file.Extension, file.CiphertextSize, hash, key);
 
     /// <summary>
-    /// Refuses a report whose attested files are not the ones stored with the message — a genuine
-    /// attestation of a different message, presented against this one.
+    /// The stored files that go with the words being reported: the message's, when its attestation names at
+    /// least one of them, or when the words are an edit of this message. Otherwise none, because the attestation
+    /// may be a genuine one of a different message, and its words must not be shown with these files. Names that
+    /// match nothing are ignored rather than refused, for the reason <see cref="Reveal"/> gives.
     /// </summary>
-    private static void RequireFilesOf(
-        IReadOnlyList<MessageAttachment> files, IReadOnlyList<AttestedAttachment> attested)
+    private static IReadOnlyList<MessageAttachment> FilesWith(
+        ReportMessageRequest request, IReadOnlyList<MessageAttachment> stored)
     {
-        foreach (var file in attested)
-        {
-            var match = files.FirstOrDefault(candidate => candidate.AttachmentId == file.AttachmentId);
+        if (request.UpdateId is not null)
+            return stored;
 
-            if (match?.CiphertextSha256 is not { } hash || !hash.AsSpan().SequenceEqual(file.CiphertextSha256))
-                throw ApiException.BadRequest("invalid_attestation",
-                    "The files that attestation names are not the ones this message carries.");
-        }
+        var named = (request.Attachments ?? [])
+            .Select(file => Guid.TryParse(file.AttachmentId, out var id) ? id : Guid.Empty)
+            .ToHashSet();
+        return stored.Any(file => named.Contains(file.AttachmentId)) ? stored : [];
     }
 
     private static void Field(List<byte> output, string value)
