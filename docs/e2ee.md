@@ -93,7 +93,7 @@ that device learns every server the person is on at once, before it can sign in 
 id already in use by another account is refused (`invalid_vault`). Limits: sealed root 256 bytes, vault
 `E2eeOptions.MaximumVaultBytes` (256 KiB).
 
-**Member profiles.** A member's picture and "about" line (`MemberService.SetProfile`, see
+<a id="member-profiles"></a>**Member profiles.** A member's picture and "about" line (`MemberService.SetProfile`, see
 [Members](members.md#profiles)) are sealed on the device in RaindropCrypto's `RDPF` format
 (`RaindropCrypto/docs/wire-contracts.md#member-profile`) and opaque here: the server only checks the size (64 KiB).
 The key is derived from the root secret and this server's identity key (context
@@ -455,7 +455,8 @@ so a key package is wrapped with wire format `key_package`, not bare.
   A revoked device's key packages and Welcomes are dropped at once.
 - **The log is bounded** to `MaximumLogEpochs` (1000) epochs. A device further behind gets
   `resyncRequired` from `groups/sync` and rejoins by external commit, missing the messages in between,
-  which forward-only history means it would anyway.
+  which forward-only history means it would anyway (another of the person's devices may still hand them over,
+  [directly](../../RaindropClient/docs/device-sync.md)).
 
 ### Joining
 
