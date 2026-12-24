@@ -393,11 +393,69 @@ public class MessageUpdateServiceTests
         Assert.Equal("update_not_found", await CodeOf(() => setup.Reports.ReportAsync(bob, Report(phoneKey, Guid.NewGuid()), default)));
     }
 
+    [Fact]
+    public async Task A_second_key_the_author_certified_for_the_same_device_proves_a_message_too()
+    {
+        var setup = await CreateAsync();
+        var bob = MemberOf(setup);
+        var author = MemberOf(setup);
+        var deviceId = author.DeviceId!.Value;
+        var identity = new TestIdentity(author.UserId);
+        var (registered, used) = (Key(), Key());
+        await AddDeviceAsync(setup, author, registered, identity.Certify(deviceId, PublicKey(registered)));
+
+        var message = await SayAsync(setup, author);
+        var signed = Sign(used, MessageReportService.Canonical(setup.Channel.ChannelId, "c1", 42, "text", "words"));
+        Task<MessageReportSummary> ReportAsync(byte[]? certificate) => setup.Reports.ReportAsync(bob,
+            new ReportMessageRequest(message.MessageId, "words", "c1", 42, "text", signed, null, SenderCertificate: certificate), default);
+
+        var altered = identity.Certify(deviceId, PublicKey(used));
+        altered[^1] ^= 1;
+        foreach (var certificate in new[]
+                 {
+                     null, [], [1, 2, 3], altered,
+                     identity.Certify(deviceId, PublicKey(registered)),
+                     identity.Certify(Guid.NewGuid(), PublicKey(used)),
+                     // The reporter's own say: the same ids, by an identity key that is not the author's.
+                     new TestIdentity(author.UserId).Certify(deviceId, PublicKey(used)),
+                     new TestIdentity(bob.UserId).Certify(deviceId, PublicKey(used))
+                 })
+        {
+            Assert.Equal("invalid_attestation", await CodeOf(() => ReportAsync(certificate)));
+        }
+
+        var report = await ReportAsync(identity.Certify(deviceId, PublicKey(used)));
+        Assert.Equal(("words", author.UserId, deviceId), (report.Body, report.AuthorId, report.SenderDeviceId));
+    }
+
+    [Fact]
+    public async Task Text_as_long_as_an_encrypted_message_can_be_is_reported()
+    {
+        var setup = await CreateAsync(options => (options.MaximumMessageLength, options.MaximumEncryptedMessageBytes) = (10, 100));
+        var (alice, bob) = (MemberOf(setup), MemberOf(setup));
+        var key = Key();
+        await AddDeviceAsync(setup, alice, key);
+        var message = await SayAsync(setup, alice);
+        Task<MessageReportSummary> ReportAsync(string body) => setup.Reports.ReportAsync(bob,
+            new ReportMessageRequest(message.MessageId, body, "c1", 42, "text",
+                Sign(key, MessageReportService.Canonical(setup.Channel.ChannelId, "c1", 42, "text", body)), null), default);
+
+        // Proven as written, and kept in what every database can store.
+        Assert.Equal("a\uFFFDb", (await ReportAsync("a\0b")).Body);
+
+        // Counted as the encryption counts it, in bytes.
+        Assert.Equal(new string('é', 50), (await ReportAsync(new string('é', 50))).Body);
+        Assert.Equal("invalid_message", await CodeOf(() => ReportAsync(new string('é', 51))));
+    }
+
     private static Ed25519PrivateKeyParameters Key() => new(new SecureRandom());
 
-    private static Task AddDeviceAsync(Setup setup, UserSession session, Ed25519PrivateKeyParameters key) =>
+    private static byte[] PublicKey(Ed25519PrivateKeyParameters key) => key.GeneratePublicKey().GetEncoded();
+
+    private static Task AddDeviceAsync(
+        Setup setup, UserSession session, Ed25519PrivateKeyParameters key, byte[]? certificate = null) =>
         setup.Devices.AddDeviceAsync(new DeviceRecord(
-            session.UserId, session.DeviceId!.Value, key.GeneratePublicKey().GetEncoded(), [1], DateTime.UtcNow, null), default);
+            session.UserId, session.DeviceId!.Value, PublicKey(key), certificate ?? [1], DateTime.UtcNow, null), default);
 
     private static byte[] Sign(Ed25519PrivateKeyParameters key, byte[] message)
     {

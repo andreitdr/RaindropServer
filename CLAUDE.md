@@ -465,8 +465,9 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   `attachments.maximumFileSizeMegabytes` is enforced without trusting the client.
 - **Reports** (`MessageReportService`): a device attests every message it sends (Ed25519 over the
   channel, client message id, time, type and body, inside the encrypted payload); a reporter reveals
-  the text and the attestation, the server verifies it against the sending device's key and stores
-  it in `raindrop_message_reports` — the only encrypted-message text the server ever holds — and
+  the text and the attestation, the server verifies it against the sending device's key (or the key in
+  the presented `SenderCertificate`, if the same identity key certified it for that author and device) and stores
+  it (a NUL as U+FFFD; at most `MaximumEncryptedMessageBytes` of UTF-8) in `raindrop_message_reports` — the only encrypted-message text the server ever holds — and
   sends `message.reported` to administrators (`administrator`, checked server-wide whatever the channel). Review (capability `moderation.reports.v1`, `ServerIdentity.ReportsCapability`): a report has a
   `ReportStatus` (stored as `open`/`resolved`/`dismissed`), `ListAsync` pages by `MessageCursor` over
   `(reported_at, report_id)` — server-wide with no channel, else per channel — and `ResolveAsync` closes or

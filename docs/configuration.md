@@ -136,7 +136,10 @@ See [Users](users.md) for the domain behavior these configure.
 
 See [Messages](messages.md) for history paging behavior.
 
-- `maximumMessageLength` — messages longer than this are refused with `message_too_long`.
+- `maximumMessageLength` — messages longer than this are refused with `message_too_long`. It does not apply
+  to encrypted messages, which the server cannot read.
+- `maximumEncryptedMessageBytes` — the largest encrypted message, in bytes of ciphertext (default 65536). A
+  [reported](messages.md#reporting-an-encrypted-message) text may be that many bytes of UTF-8.
 - `defaultHistoryPageSize` — used when a history request omits `Limit`.
 - `maximumHistoryPageSize` — a requested `Limit` above this is silently trimmed down to it.
 - `allowPlaintextMessages` — whether the plaintext `send` still works. Off by default: every message
