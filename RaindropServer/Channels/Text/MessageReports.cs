@@ -164,6 +164,10 @@ public interface IMessageReportStore
 /// The keys of the message's files and previews, so administrators can open them. Needs no attestation: each
 /// is matched to a file this server stored with the message, and ignored when there is none.
 /// </param>
+/// <param name="SenderCertificate">
+/// The device certificate the encryption proved the sender had, for an attestation that is not by the key this
+/// server registered for the device. Null when the reporter's client does not know it.
+/// </param>
 public record ReportMessageRequest(
     Guid MessageId,
     string Body,
@@ -174,7 +178,8 @@ public record ReportMessageRequest(
     string? Reason,
     IReadOnlyList<AttestedAttachment>? Attachments = null,
     Guid? UpdateId = null,
-    IReadOnlyList<RevealedFile>? RevealedFiles = null);
+    IReadOnlyList<RevealedFile>? RevealedFiles = null,
+    byte[]? SenderCertificate = null);
 
 /// <summary>The key of one of a reported message's files.</summary>
 /// <param name="AttachmentId">The file's id on this server.</param>
@@ -321,9 +326,10 @@ public sealed class MessageReportService
 
         var stored = FilesWith(request, await StoredFilesAsync(message.MessageId, cancellationToken));
 
-        // Files can be sent without a caption, and then there is no text to reveal.
+        // Files can be sent without a caption, and then there is no text to reveal. As long as an encrypted message
+        // can be, not as a plaintext one: nothing held its author to that when it was sent.
         if (request.Body is null || (request.Body.Length == 0 && stored.Count == 0) ||
-            request.Body.Length > _options.MaximumMessageLength)
+            Encoding.UTF8.GetByteCount(request.Body) > _options.MaximumEncryptedMessageBytes)
             throw ApiException.BadRequest("invalid_message", "The reported text is empty or too long.");
         if (request.Reason is { Length: > MaximumReasonLength })
             throw ApiException.BadRequest("invalid_reason", $"A reason is at most {MaximumReasonLength} characters.");
@@ -346,15 +352,21 @@ public sealed class MessageReportService
                 request.Type ?? "", request.Body, attested)
             : Canonical(message.ChannelId, request.ClientMessageId ?? "", request.ClientSentAtUnixMs,
                 request.Type ?? "", request.Body);
-        if (device is null || !Ed25519Signatures.Verify(device.SignatureKey, signed, request.Attestation ?? []))
+        var attestation = request.Attestation ?? [];
+        if (device is null ||
+            !(Ed25519Signatures.Verify(device.SignatureKey, signed, attestation) ||
+              (OtherKeyOf(device, request.SenderCertificate) is { } key && Ed25519Signatures.Verify(key, signed, attestation))))
             throw ApiException.BadRequest("invalid_attestation",
                 "That text is not proven to be what the author's device wrote.");
 
         var files = Reveal(stored, request.RevealedFiles ?? []);
 
+        // Checked as it was written, kept as every database can: PostgreSQL has no text with a NUL in it, and one
+        // would otherwise be all it takes to write something that cannot be reported.
+        var body = request.Body.Replace('\0', '\uFFFD');
         var report = new MessageReportRecord(
             Guid.NewGuid(), message.MessageId, message.ChannelId, message.AuthorId, deviceId, session.UserId,
-            request.Body, string.IsNullOrWhiteSpace(request.Reason) ? null : request.Reason.Trim(),
+            body, string.IsNullOrWhiteSpace(request.Reason) ? null : request.Reason.Trim(),
             message.SentAtUtc, MessageClock.Now(_time));
         await _reports.AddAsync(report, files, cancellationToken);
 
@@ -545,6 +557,34 @@ public sealed class MessageReportService
         Field(output, type);
         Field(output, body);
         return output;
+    }
+
+    /// <summary>
+    /// The device key in <paramref name="certificate"/>, when the author's own identity key certified it for
+    /// <paramref name="device"/>; otherwise null. The server cannot see which key a device joined a group with, so
+    /// an account can register one and sign its messages with another. Only the holder of the identity key can make
+    /// such a certificate, so a reporter cannot.
+    /// </summary>
+    private static byte[]? OtherKeyOf(DeviceRecord device, byte[]? certificate)
+    {
+        if (certificate is not { Length: > 0 })
+            return null;
+
+        try
+        {
+            var presented = DeviceCertificate.Parse(certificate);
+            var registered = DeviceCertificate.Parse(device.Certificate);
+            return presented.UserId == device.UserId && presented.DeviceId == device.DeviceId
+                && presented.UserIdentityKey.AsSpan().SequenceEqual(registered.UserIdentityKey)
+                && presented.IsSignatureValid()
+                    ? presented.DeviceSignatureKey
+                    : null;
+        }
+        catch (ApiException)
+        {
+            // Not a certificate at all: it proves nothing.
+            return null;
+        }
     }
 
     /// <summary>The files this server stored with a message.</summary>

@@ -67,7 +67,20 @@ proves who wrote it. `MessageReportService` does this.
   attestation. The server recomputes the bytes and verifies the signature against the key of the
   device the stored message came from (`SenderDeviceId`, in `raindrop_devices`; a revoked device
   still counts, since it held that key when it wrote). A reporter can therefore reveal a message, but
-  cannot invent one or change its words (`invalid_attestation`).
+  cannot invent one or change its words (`invalid_attestation`). The text may be as long as an encrypted
+  message (`MaximumEncryptedMessageBytes`, counted in UTF-8 bytes), not `MaximumMessageLength`. A NUL
+  character is stored as U+FFFD, since PostgreSQL cannot store it; the attestation is checked against the
+  text as sent.
+- **A second key for the device.** An account can certify two keys for one device id and join a group with
+  the one the server does not know. If the registered key does not verify the attestation, the server takes
+  the key in the report's `sender_certificate` (the certificate the encryption proved), but only when it
+  parses, its signature verifies, it names the message's (or edit's) author and sending device, and it is
+  under the same identity key as the certificate registered for that device. Otherwise the report is
+  `invalid_attestation`.
+- **Readers check it too.** Clients hide a text, files or edit payload that could not be reported, so a
+  modified app cannot post messages nobody can report
+  ([RaindropClient](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption)). A new way of
+  attesting therefore needs a new payload type.
 - **Where reports go.** Accepted reports are stored in `raindrop_message_reports`, the only place the
   server holds encrypted-message text, and only what a member chose to reveal. They are sent as
   `message.reported` to members with `administrator`, whatever channel the message was in, who can list
@@ -88,7 +101,8 @@ proves who wrote it. `MessageReportService` does this.
   Report times are cut to the microsecond so the cursor is exact.
 - **What it proves** is authorship: that device wrote those words in that channel. It does not bind
   them to the exact stored ciphertext, which only group members can decrypt. A reporter could present
-  a different message the same device genuinely sent in the same channel.
+  a different message the same device genuinely sent in the same channel. File names, mentions and the reply
+  target are not covered.
 - **Messages with files** are attested under `"raindrop/message-attestation/v2\n"`: the v1 fields,
   then a 4-byte big-endian count of files and, for each in the message's order, its id (lower case, as
   a length-prefixed field) and the 32 bytes of its ciphertext's SHA-256. The report carries them in
@@ -149,11 +163,12 @@ when. Everything else is inside the ciphertext.
 - **Deletion.** Deleting a message, or its channel, removes its updates (`MessageUpdateDeletionListener`),
   and so does `purge-plaintext`. Unlike a message, an update leaves no tombstone.
 - **Reporting an edit.** `ReportMessage` takes an `update_id`. The attestation is then the edit's, checked
-  against the device that sent the edit. An update that is not an edit of that message by its author is
+  against the device that sent the edit (or the certificate presented for it). An update that is not an edit of that message by its author is
   `update_not_found`.
 - **What clients check.** The server cannot tell whether an update is honest, so a client honours an edit
   only if the encryption proves its sender is the message's author and the encrypted `target_message_id` is
-  the message the update is attached to (so the server cannot move an edit to another message). A reaction
+  the message the update is attached to (so the server cannot move an edit to another message), and the edit
+  is properly attested. A reaction
   must be exactly one grapheme.
 
 **A reply** is an ordinary text or files message whose encrypted payload carries `target_message_id`. The
@@ -350,7 +365,7 @@ All authenticated. `raindrop.v1.TextChannelService`:
 | `PinMessage` | Pin a message to its channel (`message_id`) — needs `ManageMessages` and `messages.pins.v1`; at most 50 per channel, see [Pinned messages](#pinned-messages) |
 | `UnpinMessage` | Unpin it; `changed` says whether it was pinned — needs `ManageMessages` |
 | `ListPins` | A channel's pins, most recently pinned first, each with its message |
-| `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `reason`, `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one — `update_id` when the text is an edit's, and `revealed_files` (the files' keys, `moderation.report_files.v1`) |
+| `ReportMessage` | Report an encrypted message: `message_id`, `body`, `client_message_id`, `client_sent_at_unix_ms`, `type`, `attestation`, `sender_certificate` (optional), `reason`, `attested_files` for a message with files — its presence, even empty, is what makes the attestation a v2 one — `update_id` when the text is an edit's, and `revealed_files` (the files' keys, `moderation.report_files.v1`) |
 | `ListReports` | Reports, newest reported first and paged: `channel_id` (empty: every channel's, direct channels' included — needs `Administrator` server-wide; with one, `Administrator` and sight of the channel), `statuses`, `before`, `limit` — see [Reporting](#reporting-an-encrypted-message) |
 | `ResolveReport` | Close a report as resolved or dismissed with an optional note, or reopen it: `report_id`, `status`, `note`; returns the `report` — capability `moderation.reports.v1`, class `changes` |
 

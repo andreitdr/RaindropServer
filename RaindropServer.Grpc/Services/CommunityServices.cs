@@ -432,7 +432,8 @@ public sealed class TextChannelGrpcService : Proto.TextChannelService.TextChanne
                 request.RevealedFiles
                     .Select(file => new RevealedFile(
                         Guid.TryParse(file.AttachmentId, out var id) ? id : Guid.Empty, file.Key.ToByteArray()))
-                    .ToList()),
+                    .ToList(),
+                request.HasSenderCertificate ? request.SenderCertificate.ToByteArray() : null),
             context.CancellationToken);
 
         return new Proto.ReportMessageResponse { Report = report.ToProto() };
