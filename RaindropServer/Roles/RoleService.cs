@@ -379,7 +379,10 @@ public sealed class RoleService
             : $"{member.Username} already had the '{role.Name}' role.";
     }
 
-    /// <summary>Takes a role away, from the console. No permission check.</summary>
+    /// <summary>
+    /// Takes a role away, from the console. No permission check, but the last owner still keeps the owner
+    /// role: hand it to somebody else first.
+    /// </summary>
     /// <returns>A line to print to the server owner.</returns>
     public async Task<string> RevokeFromConsoleAsync(
         string username, string roleName, CancellationToken cancellationToken)
@@ -388,6 +391,9 @@ public sealed class RoleService
 
         if (role.Kind == RoleKind.Everyone)
             return "The everyone role cannot be taken away; it is what being a member means.";
+
+        if (role.Kind == RoleKind.Owner && await IsSoleHolderAsync(role, member.UserId, cancellationToken))
+            return $"{member.Username} is the only member with the owner role. Give it to somebody else first.";
 
         var removed = await _store.UnassignAsync(member.UserId, role.RoleId, cancellationToken);
 

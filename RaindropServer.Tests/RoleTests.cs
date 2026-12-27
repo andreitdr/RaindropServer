@@ -7,6 +7,7 @@ using Microsoft.Data.Sqlite;
 using Npgsql;
 using RaindropServer.Channels;
 using RaindropServer.Data;
+using RaindropServer.Events;
 using RaindropServer.Roles;
 using RaindropServer.Users;
 
@@ -271,6 +272,29 @@ public class RoleServiceTests
         var deleted = await setup.Roles.DeleteFromConsoleAsync(new RoleRequest(created.RoleId), default);
         Assert.Equal(created.RoleId, deleted.RoleId);
         Assert.Null(await setup.Store.FindByIdAsync(created.RoleId, default));
+    }
+
+    [Fact]
+    public async Task The_console_revoke_command_does_not_take_the_only_owner_s_role()
+    {
+        var setup = await CreateAsync();
+        var owner = await OwnerAsync(setup);
+        var name = (await setup.Users.FindByIdAsync(owner.UserId, default))!.Username!;
+
+        var refused = await setup.Roles.RevokeFromConsoleAsync(name, "owner", default);
+
+        Assert.Equal($"{name} is the only member with the owner role. Give it to somebody else first.", refused);
+        Assert.True(await setup.Roles.IsSoleOwnerAsync(owner.UserId, default));
+        Assert.DoesNotContain(setup.Events.Published, e => e.Data is MemberRolesEvent { Assigned: false });
+
+        // With a second owner it goes through, and whoever is left is the only one again.
+        var other = await MemberAsync(setup);
+        var otherName = (await setup.Users.FindByIdAsync(other.UserId, default))!.Username!;
+        await setup.Roles.GrantFromConsoleAsync(otherName, "owner", default);
+
+        Assert.Equal($"{name} no longer has the 'owner' role.",
+            await setup.Roles.RevokeFromConsoleAsync(name, "owner", default));
+        Assert.True(await setup.Roles.IsSoleOwnerAsync(other.UserId, default));
     }
 
     [Fact]
