@@ -41,8 +41,9 @@
 #      before: clients pin that key, and a different one means data/server was lost or not mounted.
 #
 # On the server, under the deploy directory:
-#   .env        passwords and settings. Created on the first deploy with generated secrets, never
-#               overwritten and never copied off the machine.
+#   .env        passwords and settings, never copied off the machine. Created on the first deploy with
+#               generated secrets; nothing in it has to be written by hand. A later deploy keeps what is
+#               there, and generates only a secret that is missing, too short or was published.
 #   data/       everything that must outlive a deploy: the database, the TLS certificate, the identity key
 #               and the encrypted attachments. A deploy never lists, moves or deletes anything in it.
 #   src/        the exported source and the docker build context, replaced wholesale on every deploy.
@@ -53,7 +54,7 @@
 #   docker-compose.override.yml         written by this script; points the build at src/ and proto/
 #
 # Refused before anything is touched: a server .env that turns on RAINDROP_DEV_WIPE_DATABASE (it would
-# drop every table on each start) or still has the .env.example database password, a compose
+# drop every table on each start), a database created with the .env.example password, a compose
 # configuration Docker rejects, and a missing .env next to an existing database (a new password would
 # lock the server out of it). Every problem found is reported together.
 
@@ -260,12 +261,15 @@ need_docker() {
         || die "the Docker Compose v2 plugin is missing ('docker compose version' fails). Debian/Ubuntu: apt install docker-compose-plugin"
 }
 
-# A value from the server's .env, for the few things read outside of compose (the port).
+# A value from the server's .env, read as compose reads it (a # starts a comment only after a space),
+# for what is needed outside of compose: the port, the setup's answers and the state of the secrets.
 env_value() {
     [ -f "$app/.env" ] || return 0
     tr -d '\r' < "$app/.env" \
-        | sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//p" | tail -n 1 \
-        | sed -e 's/[[:space:]]*#.*$//' -e 's/^"\(.*\)"$/\1/' -e "s/^'\(.*\)'\$/\1/"
+        | sed -n "s/^[[:space:]]*$1[[:space:]]*=//p" | tail -n 1 \
+        | sed -e "s/^[[:space:]]*\"\([^\"]*\)\".*\$/\1/" -e t \
+              -e "s/^[[:space:]]*'\([^']*\)'.*\$/\1/" -e t \
+              -e 's/[[:space:]]#.*$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//'
 }
 
 rand_hex() { head -c "$1" /dev/urandom | od -An -tx1 | tr -d ' \n'; }
@@ -277,18 +281,77 @@ set_env() {
     if grep -q "^$name=" .env; then
         sed -i "s#^$name=.*#$name=$value#" .env
     else
+        # A file edited by hand may not end in a newline.
+        [ -z "$(tail -c 1 .env)" ] || echo >> .env
         printf '%s=%s\n' "$name" "$value" >> .env
     fi
 }
 rand_b64() { head -c "$1" /dev/urandom | base64 | tr -d '\n'; }
+
+# SHA-256 of every LiveKit secret shipped in this repository's raindrop.json, which releases up to
+# 26.12.0 Beta 2 carried. Anybody can read those, so a .env holding one gets a new secret.
+PUBLISHED_LIVEKIT_SECRETS="b465324a4847605aefcf0ab6bb47473703bdd6c755b06097e17efb8190a2f2e3"
+
+is_published() {
+    local hash
+    hash="$(printf '%s' "$1" | sha256sum | cut -d' ' -f1)"
+    [[ " $PUBLISHED_LIVEKIT_SECRETS " == *" $hash "* ]]
+}
+
+# What deploy.sh has to generate in this server's .env, one "<name> <why>" line each. The database
+# password is written only before data/postgres exists: the database keeps the one it was made with.
+env_gaps() {
+    local secret
+    secret="$(env_value LIVEKIT_API_SECRET)"
+    if [ -z "$secret" ]; then
+        echo "LIVEKIT_API_SECRET it has none"
+    elif is_published "$secret"; then
+        echo "LIVEKIT_API_SECRET the one it has was published with earlier releases"
+    elif [ "${#secret}" -lt 32 ]; then
+        echo "LIVEKIT_API_SECRET the one it has is too short for the server to accept"
+    fi
+    [ -n "$(env_value MSSQL_SA_PASSWORD)" ] || echo "MSSQL_SA_PASSWORD it has none"
+    if [ ! -e "$app/data/postgres" ]; then
+        case "$(env_value POSTGRES_PASSWORD | tr 'A-Z' 'a-z')" in
+            "")        echo "POSTGRES_PASSWORD it has none" ;;
+            change-me) echo "POSTGRES_PASSWORD it is still the placeholder" ;;
+        esac
+    fi
+}
+
+# Fills those gaps in ./.env, so that nobody has to edit it by hand.
+fill_env() {
+    local gaps name why
+    gaps="$(env_gaps)"
+    [ -n "$gaps" ] || return 0
+    while read -r name why; do
+        say "Generating $name in .env: $why"
+        case "$name" in
+            LIVEKIT_API_SECRET) set_env "$name" "$(rand_b64 48)" ;;
+            MSSQL_SA_PASSWORD)  set_env "$name" "Rd-$(rand_hex 16)" ;;
+            POSTGRES_PASSWORD)  set_env "$name" "$(rand_hex 24)" ;;
+        esac
+    done <<< "$gaps"
+}
+
+# True while the LiveKit that is running was made with another key pair than .env now gives it.
+livekit_pair_changed() {
+    local cid running key
+    cid="$(docker compose ps -q livekit 2>/dev/null | head -n 1)" || cid=""
+    [ -n "$cid" ] || return 1
+    running="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' "$cid" | sed -n 's/^LIVEKIT_KEYS=//p')"
+    key="$(env_value LIVEKIT_API_KEY)"
+    [ "$running" != "${key:-raindrop}: $(env_value LIVEKIT_API_SECRET)" ]
+}
 
 write_env() {
     local node_ip="$1"
     ( umask 077
       cat > .env.new <<EOF
 # Created by deploy.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ). Lives on this server only: deploy.sh never
-# overwrites it and never copies it anywhere. Back it up together with data/ - data/postgres was
-# initialised with the password below, and losing it means losing access to that database.
+# copies it anywhere, and later generates anew only a secret that is missing or unsafe. Back it up
+# together with data/ - data/postgres was initialised with the password below, and losing it means
+# losing access to that database.
 
 POSTGRES_USER=raindrop
 POSTGRES_PASSWORD=$(rand_hex 24)
@@ -367,6 +430,7 @@ mode_check() {
         if [ -n "$cid" ] && [ "$(docker inspect -f '{{.State.Running}}' "$cid" 2>/dev/null)" = true ]; then running=yes; fi
     fi
     printf 'env=%s\n' "$([ -f "$app/.env" ] && echo present || echo missing)"
+    if [ -f "$app/.env" ]; then env_gaps | sed 's/^/generate=/'; fi
     printf 'port=%s\n' "${port:-5001}"
     printf 'running=%s\n' "$running"
     printf 'deployed=%s\n' "$(sed -n 's/^sha=//p' "$app/.deployed" 2>/dev/null | head -n 1)"
@@ -420,6 +484,7 @@ mode_deploy() {
         say "No .env yet: generating one with fresh passwords (mode 600)"
         write_env "$node_ip"
     fi
+    fill_env
 
     # The setup's answers, kept in .env so the next deploy keeps them without asking.
     if ! grep -q '^# The server.s setup' .env; then
@@ -449,7 +514,7 @@ mode_deploy() {
     value="$(cfg_value POSTGRES_PASSWORD | tr 'A-Z' 'a-z')"
     if [ "$value" = "change-me" ]; then
         problems="$problems
-    - POSTGRES_PASSWORD is still the .env.example placeholder. Set a real one in $app/.env (before the database is first created)."
+    - POSTGRES_PASSWORD is still the .env.example placeholder, and data/postgres was created with it. Change the password in the database (ALTER USER) and in $app/.env."
     fi
     if [ -f docker-compose.override.yml ] && ! grep -q '^# Written by deploy.sh' docker-compose.override.yml; then
         problems="$problems
@@ -486,7 +551,15 @@ mode_deploy() {
     # be asked (the media server, the push gateway) — checked by the new image itself, before the
     # running server is replaced. A configuration the new server would refuse stops the deploy here.
     say "Checking the configuration with the new server (ServerCli check)"
-    if ! docker compose run --rm --no-deps -T server check >&2; then
+    # LiveKit takes its key pair when its container is made, and the `up` below is what remakes it. Asked
+    # before that it would refuse a new pair, so asking is left to the server's own start, which stops on
+    # a refusal.
+    local ask=""
+    if livekit_pair_changed; then
+        ask=RAINDROP_VOICE_STARTUP_CHECK=off
+        say "LiveKit's key or secret changed: it restarts with the server, which checks the new pair as it starts"
+    fi
+    if ! docker compose run --rm --no-deps -T ${ask:+-e "$ask"} server check >&2; then
         die "the new server's configuration check failed (above). The running server was left alone. Fix $app/.env (or run ./deploy.sh --setup) and deploy again."
     fi
 
@@ -545,6 +618,20 @@ mode_logs() {
     docker compose logs --no-color --tail 80 server >&2 || true
 }
 
+# Where the dashboard is published and the one-time code its first visit asks for, while nobody has set
+# it up. Prints nothing once somebody has.
+mode_dashboard() {
+    [ -f "$app/docker-compose.yml" ] || return 0
+    cd "$app"
+    [ ! -e data/server/dashboard-account.json ] || return 0
+    local code publish
+    code="$(docker compose logs --no-color server 2>/dev/null \
+        | sed -n 's/.*Dashboard setup code: \([^ ]*\).*/\1/p' | tail -n 1)"
+    [ -n "$code" ] || return 0
+    publish="$(env_value RAINDROP_DASHBOARD_PUBLISH)"
+    printf 'publish=%s\ncode=%s\n' "${publish:-5002}" "$code"
+}
+
 case "$mode" in
     check)  mode_check ;;
     deploy) mode_deploy "$@" ;;
@@ -552,6 +639,7 @@ case "$mode" in
     status) mode_status ;;
     logs)   mode_logs ;;
     probe)  mode_probe ;;
+    dashboard) mode_dashboard ;;
     *)      die "unknown mode '$mode'" ;;
 esac
 REMOTE
@@ -586,6 +674,7 @@ state() { printf '%s\n' "$STATE" | sed -n "s/^$1=//p" | head -n 1; }
 PORT="$(state port)"
 [[ "$PORT" =~ ^[0-9]{1,5}$ ]] || die "the server's .env has RAINDROP_PORT='$PORT', which is not a port number"
 LAST_GOOD="$(state deployed)"
+GENERATE="$(printf '%s\n' "$STATE" | sed -n 's/^generate=//p')"
 
 BEFORE_INFO=""
 if [ "$(state running)" = yes ]; then BEFORE_INFO="$(server_info)"; fi
@@ -778,7 +867,10 @@ if [ -n "$LAST_GOOD" ]; then
 else
     printf '  %-10s nothing recorded yet: a first deploy, or one made by hand\n' "replaces"
 fi
-if [ "$(state env)" = present ]; then
+if [ -n "$GENERATE" ]; then
+    printf '  %-10s kept, with a new value generated for:\n' ".env"
+    while read -r name why; do printf '  %-10s %s, as %s\n' "" "$name" "$why"; done <<< "$GENERATE"
+elif [ "$(state env)" = present ]; then
     printf '  %-10s kept as it is\n' ".env"
 else
     printf '  %-10s missing: one will be created with generated passwords (mode 600, on the server only)\n' ".env"
@@ -887,8 +979,26 @@ echo
 printf '  %-13s https://%s:%s\n' "Server" "$HOST_ADDR" "$PORT"
 printf '  %-13s %s\n' "Fingerprint" "$AFTER_FINGERPRINT"
 printf '  %-13s ssh %s '"'"'cd %s && docker compose logs -f server'"'"'\n' "Logs" "$TARGET" "$REMOTE_DIR"
-if [ "$(state env)" != present ]; then
+if [ "$(state env)" != present ] || [ -n "$GENERATE" ]; then
     printf '  %-13s %s:%s/.env — back it up together with data/\n' "Passwords" "$TARGET" "$REMOTE_DIR"
+fi
+
+# What only the owner can do: finish the dashboard's setup, and on a first deploy open the ports.
+DASHBOARD="$(run_remote dashboard 2>/dev/null || true)"
+SETUP_CODE="$(printf '%s\n' "$DASHBOARD" | probe_field code)"
+if [ -n "$SETUP_CODE" ]; then
+    PUBLISH="$(printf '%s\n' "$DASHBOARD" | probe_field publish)"
+    case "$PUBLISH" in
+        127.0.0.1:*) DASHBOARD_URL="https://127.0.0.1:${PUBLISH##*:} after: ssh -L ${PUBLISH##*:}:127.0.0.1:${PUBLISH##*:} $TARGET" ;;
+        0.0.0.0:*)   DASHBOARD_URL="https://$HOST_ADDR:${PUBLISH##*:}" ;;
+        *:*)         DASHBOARD_URL="https://$PUBLISH" ;;
+        *)           DASHBOARD_URL="https://$HOST_ADDR:$PUBLISH" ;;
+    esac
+    printf '  %-13s %s\n' "Dashboard" "$DASHBOARD_URL"
+    printf '  %-13s %s (enter it there to choose a username and password)\n' "Setup code" "$SETUP_CODE"
+fi
+if [ -z "$LAST_GOOD" ]; then
+    printf '  %-13s %s/tcp, 7881/tcp and 7882/udp to your members; never 5002 to the internet\n' "Ports to open" "$PORT"
 fi
 echo
 

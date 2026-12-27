@@ -122,8 +122,10 @@
   // Set the key and secret through RAINDROP_LIVEKIT_API_KEY and
   // RAINDROP_LIVEKIT_API_SECRET, with the same values LiveKit has (.env). The
   // secret must be 32+ random characters; LiveKit's --dev "secret" is refused.
+  // Voice is off as shipped, so that no server runs on a key pair others have.
+  // docker compose and deploy.sh set all of this themselves.
   "voice": {
-    "provider": "livekit",
+    "provider": null,
     "maximumParticipants": 25,
     // How many members of one call may send their camera at once. Every camera goes to everybody
     // else in the call, so this costs far more bandwidth than voice does and is deliberately much
@@ -150,8 +152,8 @@
     "startupCheck": "warn",
     "livekit": {
       "apiUrl": "http://localhost:7880",
-      "apiKey": "raindrop",
-      "apiSecret": "s6rJRNNqo6ra0i1BCw4n1EeDP3pLy7c0O0NeJT0zBryM1Gwx",
+      "apiKey": null,
+      "apiSecret": null,
       "allowWeakSecret": false
     }
   },
