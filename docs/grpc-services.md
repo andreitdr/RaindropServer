@@ -229,6 +229,7 @@ Registers:
 - `IPresenceTracker` (`StreamPresenceTracker`: online while an event stream is open)
 - `MemberService`, `MemberProfileService`, `ModerationService`, `ModerationAdmission` (the default `IAdmissionPolicy`)
 - `PresenceBroadcaster`, as both an `ISessionListener` and an `IEventStreamListener`
+- `ErasedMemberProfileCleanup` as an `IErasureListener`, which deletes the profile of an erased account
 
 See [Members](members.md).
 

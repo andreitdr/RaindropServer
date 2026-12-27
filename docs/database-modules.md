@@ -233,8 +233,8 @@ SQL for `Sqlite`, `Postgres` or `SqlServer`, and optionally `Transactional` (def
 `false` for a statement the engine will not run inside a transaction). Append it to
 `SchemaMigrations.All`, the ordered list in code, numbered 1, 2, 3… with no gaps (`SchemaMigrations.Checked`
 enforces it). `All` holds `0001_server_bans`, `0002_invites`, `0003_clear_legacy_credentials`, `0004_message_updates`,
-`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`, `0009_disappearing_messages`, `0010_report_status`, `0011_identity_replacement`
-and `0012_report_files` so far. A migration that creates a table must also have that table in
+`0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`, `0009_disappearing_messages`, `0010_report_status`, `0011_identity_replacement`,
+`0012_report_files` and `0013_erased_member_profiles` so far. A migration that creates a table must also have that table in
 `RelationalDatabaseDriver.TableNames`, so a dev wipe drops it; `MigrationTests.Every_table_a_migrated_database_holds_is_one_a_reset_drops`
 fails otherwise.
 
@@ -280,6 +280,9 @@ fails otherwise.
   `attachment_id`: one row per file of a reported message. A row with a `file_key` keeps the file from being
   removed. `IMessageReportStore` gained `AddAsync(report, files)`, `ListFilesAsync` and `EraseFileKeysAsync`,
   with defaults that keep no files, so an older driver still loads.
+- `0013_erased_member_profiles` creates nothing. It deletes the `raindrop_member_profiles` rows whose account is
+  erased (`raindrop_users.status` 2), which earlier builds left behind when a preserved account's retention ran out.
+  The profiles of active, removed and left-but-preserved accounts stay. It cannot be reversed.
 
 `IDatabaseDriver` also gained `CreateIdentityReplacementStore` (`IIdentityReplacementStore`,
 `RelationalIdentityReplacementStore`; the same refusing default), and `CreateMemberProfileStore` (`IMemberProfileStore`, `RelationalMemberProfileStore`), with the

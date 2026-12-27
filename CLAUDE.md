@@ -101,10 +101,12 @@ They cover:
 - direct messages (`DirectMessageTests.cs`): one channel per pair, the reserved name, who may open one, that
   nobody else (the owner included) can list, read, post to or join one, blocks, the switch, and reports
 - member profiles (`MemberProfileTests.cs`): the store on every database, the service rules (active members only, the 64 KiB
-  limit, empty removes, 12 per request, an erased account's profile removed, a returning member's kept) and gRPC end to end
+  limit, empty removes, 12 per request, an erased account's profile removed, a returning member's kept) and gRPC end to
+  end, including erasure by leaving and by the retention sweep
 - schema migrations (`MigrationTests.cs`, SQLite only, a private temp file per test, because the shared
   Postgres/SQL Server test databases would record made-up versions): the runner, the ledger, rollback,
-  the newer-than-this-build refusal, and that every table a migration creates is one a reset drops
+  the newer-than-this-build refusal, that every table a migration creates is one a reset drops, and that migration 13
+  removes erased accounts' profiles and no others
 
 Store tests run on SQLite, and also on PostgreSQL and SQL Server when `RAINDROP_TEST_POSTGRES` or
 `RAINDROP_TEST_SQLSERVER` holds a connection string (the docker-compose services will do; CI starts both as service
@@ -517,7 +519,7 @@ The lifecycle (`UserStatus`) is the thing to keep straight:
   `RetentionCleanupService` sweeps expired ones on a timer and at startup. `Erased` nulls the
   username immediately. Leaving needs a device-bound session. Once an account is erased (by
   `UserService.LeaveAsync` or the sweep) every `IErasureListener` (`Users/`, `TryAddEnumerable`) is called;
-  `ErasedMemberCleanup` is the E2EE one.
+  `ErasedMemberCleanup` is the E2EE one, and `ErasedMemberProfileCleanup` deletes the profile.
 - **A moderator can remove a member** (`Removed`, state name `removed`; see **Members**). The account keeps
   its username and data, with no expiry sweep, and the member comes back when the removal is over. Before
   an account is created or brought back, `UserService` asks an `IAdmissionPolicy`
@@ -620,8 +622,9 @@ The server stores a blob and sees that it exists, its size and when it changed. 
   (`profile_too_large`), treats an empty blob as removal, cuts the time to the millisecond and publishes
   `member.profile` to everyone. `GetAsync` takes at most 12 ids (`too_many_profiles`) and returns only active
   members' profiles. `MemberService.ListAsync` fills `Member.ProfileUpdatedAt`.
-- `ErasedMemberProfileCleanup` (on `member.left`) deletes the profile only when the account is erased. A member who
-  left keeping their data keeps it, and it is not returned while they are away.
+- `ErasedMemberProfileCleanup`, an `IErasureListener`, deletes the profile when the account is erased, on leaving
+  or by the retention sweep. A member who left keeping their data keeps it until then, and it is not returned while
+  they are away.
 - Stored in `raindrop_member_profiles` (migration 0008) by `RelationalMemberProfileStore`, created by
   `IDatabaseDriver.CreateMemberProfileStore` (the default refuses). `AddRaindropDatabase` registers the store and
   `AddRaindropMembers` the service. `SetProfile` uses the `changes` rate-limit class.
@@ -1068,8 +1071,9 @@ numbered 1, 2, 3… with no gaps) — see `docs/database-modules.md#schema-migra
 NULL and empties `raindrop_key_backups`, whose column and table stay because the baseline would recreate
 them; **not reversible**, so going back to an older build needs a database backup), `0004_message_updates`,
 `0005_message_pins`, `0006_channel_layout`, `0007_direct_messages`, `0008_member_profiles`,
-`0009_disappearing_messages`, `0010_report_status`, `0011_identity_replacement`
-and `0012_report_files` so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
+`0009_disappearing_messages`, `0010_report_status`, `0011_identity_replacement`,
+`0012_report_files` and `0013_erased_member_profiles` (deletes the profiles earlier builds left behind for erased
+accounts) so far. Permissions are rows of names in `raindrop_role_permissions` (`role_id`, `permission`,
 both the key) rather than a column: a new permission needs no schema change, and a name this build does
 not know is kept in `RoleRecord.UnknownPermissions` (grants nothing, never sent, preserved on every
 save). `raindrop_roles.permissions` is still a `bigint` written with the known bits so a downgraded

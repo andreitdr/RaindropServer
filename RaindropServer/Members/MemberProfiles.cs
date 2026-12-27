@@ -126,26 +126,16 @@ public sealed class MemberProfileService
     }
 }
 
-/// <summary>Removes a member's profile when their account is erased.</summary>
-public sealed class ErasedMemberProfileCleanup : IServerEventHandler<MemberEvent>
+/// <summary>
+/// Removes a member's profile when their account is erased. One who left preserving their data keeps it
+/// for a possible return, until the retention window closes and erases the account.
+/// </summary>
+public sealed class ErasedMemberProfileCleanup : IErasureListener
 {
     private readonly MemberProfileService _profiles;
-    private readonly IUserStore _users;
 
-    public ErasedMemberProfileCleanup(MemberProfileService profiles, IUserStore users)
-    {
-        _profiles = profiles;
-        _users = users;
-    }
+    public ErasedMemberProfileCleanup(MemberProfileService profiles) => _profiles = profiles;
 
-    public async Task HandleAsync(ServerEvent<MemberEvent> serverEvent, CancellationToken cancellationToken)
-    {
-        if (serverEvent.Type != ServerEventTypes.MemberLeft)
-            return;
-
-        // One who left preserving their data keeps their profile for a possible return.
-        var user = await _users.FindByIdAsync(serverEvent.Data.UserId, cancellationToken);
-        if (user is null || user.Status == UserStatus.Erased)
-            await _profiles.EraseAsync(serverEvent.Data.UserId, cancellationToken);
-    }
+    public Task OnErasedAsync(Guid userId, CancellationToken cancellationToken) =>
+        _profiles.EraseAsync(userId, cancellationToken);
 }

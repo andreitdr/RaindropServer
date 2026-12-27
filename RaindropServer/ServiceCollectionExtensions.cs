@@ -255,7 +255,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton<IPresenceTracker, StreamPresenceTracker>();
         services.TryAddSingleton<MemberService>();
         services.TryAddSingleton<MemberProfileService>();
-        services.AddServerEventHandler<MemberEvent, ErasedMemberProfileCleanup>();
+        services.TryAddEnumerable(ServiceDescriptor.Singleton<IErasureListener, ErasedMemberProfileCleanup>());
 
         // Removing members and inviting new ones; the admission policy is the door both rely on.
         services.TryAddSingleton(TimeProvider.System);

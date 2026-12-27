@@ -21,7 +21,8 @@ public static class SchemaMigrations
         new Migration0009DisappearingMessages(),
         new Migration0010ReportStatus(),
         new Migration0011IdentityReplacement(),
-        new Migration0012ReportFiles()
+        new Migration0012ReportFiles(),
+        new Migration0013ErasedMemberProfiles()
     ]);
 
     /// <summary>

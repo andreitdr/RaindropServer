@@ -158,12 +158,15 @@ it changed. Capability `members.profiles.v1`, always advertised.
   those that are active members and have one. `ListMembers` gives each member's `profile_updated_at`, so a
   client knows when to ask again.
 - **Leaving.** A member who left and kept their data keeps their profile for a return, but it is not
-  returned while they are away. An erased account's profile is deleted.
+  returned while they are away. When an account is erased, on leaving or when a preserved account's retention runs
+  out, its profile is deleted (`ErasedMemberProfileCleanup`, an `IErasureListener`).
 - **Known limits.** There is no key rotation: someone who once read a message from a member can keep opening
-  that member's profile changes, even after a block. Profiles are per server.
+  that member's profile changes, even after a block. Profiles are per server. Migration 0013 removes the profiles an
+  earlier build left behind when a preserved account's retention ran out, except where the same account has registered
+  again since: it keeps the old one until it sets a new one or is erased again.
 
 Code: [`Members/MemberProfiles.cs`](../RaindropServer/Members/MemberProfiles.cs), stored in
-`raindrop_member_profiles` (migration 0008).
+`raindrop_member_profiles` (migration 0008; migration 0013 clears out rows left for erased accounts).
 
 ## Member API
 

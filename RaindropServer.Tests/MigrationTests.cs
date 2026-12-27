@@ -3,6 +3,8 @@ using RaindropServer.Data;
 using RaindropServer.Data.Migrations;
 using RaindropServer.Data.Relational;
 using RaindropServer.Data.Sqlite;
+using RaindropServer.Members;
+using RaindropServer.Users;
 
 namespace RaindropServer.Tests;
 
@@ -146,6 +148,45 @@ public class MigrationTests
         Assert.Contains("ALTER TABLE test_notes ADD COLUMN pinned", script, StringComparison.Ordinal);
         await QueryAsync(options, script);
         Assert.Empty((await driver.GetSchemaStatusAsync(options, [CreateNotes, AddPinned], default)).Pending);
+    }
+
+    [Fact]
+    public async Task Upgrading_removes_the_profiles_earlier_builds_left_behind_for_erased_accounts()
+    {
+        var (driver, options) = await BaselineAsync();
+        await driver.MigrateSchemaAsync(options, SchemaMigrations.All.Where(m => m.Version < 13).ToList(), default);
+        var users = driver.CreateUserStore(options);
+        var profiles = driver.CreateMemberProfileStore(options);
+
+        // Written through the stores, so the status is kept the way a running server keeps it.
+        async Task<Guid> AccountWithProfileAsync(UserStatus status)
+        {
+            var id = Guid.NewGuid();
+            var name = status == UserStatus.Erased ? null : id.ToString("N");
+            await users.InsertAsync(new UserRecord
+            {
+                UserId = id,
+                Username = name,
+                UsernameNormalized = name,
+                Status = status,
+                CreatedAtUtc = DateTime.UtcNow
+            }, default);
+            await profiles.PutAsync(new MemberProfileRecord(id, [1, 2, 3], DateTime.UtcNow), default);
+            return id;
+        }
+
+        var erased = await AccountWithProfileAsync(UserStatus.Erased);
+        Guid[] kept =
+        [
+            await AccountWithProfileAsync(UserStatus.Active),
+            await AccountWithProfileAsync(UserStatus.LeftDataPreserved),
+            await AccountWithProfileAsync(UserStatus.Removed)
+        ];
+
+        await driver.MigrateSchemaAsync(options, default);
+
+        var left = await profiles.FindAsync([erased, .. kept], default);
+        Assert.Equal(kept.Order(), left.Select(profile => profile.UserId).Order());
     }
 
     [Fact]

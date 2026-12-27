@@ -43,7 +43,8 @@ The state machine to keep straight is [`UserStatus`](../RaindropServer/Users/Use
   - Once the account row is erased, `UserService.LeaveAsync` and `RetentionCleanupService` (for a
     preserved account whose window closed) call every registered
     [`IErasureListener`](../RaindropServer/Users/IErasureListener.cs). `ErasedMemberCleanup` is the
-    E2EE one: it revokes the devices and drops the vault, authenticator and waits, but keeps the identity key and the recovery authority. A
+    E2EE one: it revokes the devices and drops the vault, authenticator and waits, but keeps the identity key and the recovery authority.
+    `ErasedMemberProfileCleanup` deletes the sealed profile. A
     listener that throws is reported and stepped over. Register yours with `TryAddEnumerable`.
 - **A moderator can remove a member** (`Removed`, state name `removed`): kicked until a time, or banned
   ([Members](members.md#removing-members-kick-and-ban)). The account keeps its username and data, with no

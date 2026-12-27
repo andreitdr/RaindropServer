@@ -1,6 +1,7 @@
 using Google.Protobuf;
 using Grpc.Core;
-using RaindropServer.Events;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using RaindropServer.Members;
 using RaindropServer.Users;
 using Proto = RaindropServer.Grpc.Protocol;
@@ -151,14 +152,14 @@ public class MemberProfileServiceTests
         var (alice, bob, carol) = (await MemberAsync(setup), await MemberAsync(setup), await MemberAsync(setup));
         await setup.Profiles.SetAsync(alice, [1], default);
         await setup.Profiles.SetAsync(bob, [2], default);
-        var cleanup = new ErasedMemberProfileCleanup(setup.Profiles, setup.Users);
+        var cleanup = new ErasedMemberProfileCleanup(setup.Profiles);
 
         async Task LeaveAsync(UserSession who, UserStatus status)
         {
             var record = (await setup.Users.FindByIdAsync(who.UserId, default))!;
             await setup.Users.UpdateAsync(record with { Status = status }, default);
-            await cleanup.HandleAsync(new ServerEvent<MemberEvent>(
-                ServerEventTypes.MemberLeft, new MemberEvent(who.UserId, null, MemberLeftReasons.Left)), default);
+            if (status == UserStatus.Erased)
+                await cleanup.OnErasedAsync(who.UserId, default);
         }
 
         await LeaveAsync(alice, UserStatus.Erased);
@@ -216,5 +217,35 @@ public class MemberProfileGrpcTests
         Assert.Null(gone.MemberProfile.UpdatedAt);
 
         await stream.RequestStream.CompleteAsync();
+    }
+
+    [Theory]
+    [InlineData(false)] // erased on leaving
+    [InlineData(true)]  // kept on leaving, erased when the retention runs out
+    public async Task An_erased_account_leaves_no_profile_behind(bool preserveData)
+    {
+        await using var server = await GrpcServer.StartAsync(users: users => users.DataRetentionAfterLeaving = TimeSpan.FromDays(1));
+        await server.RegisterAsync(); // the owner
+        var (token, userId) = await server.RegisterAsync();
+        var id = Guid.Parse(userId);
+        await new Proto.MemberService.MemberServiceClient(server.Channel).SetProfileAsync(
+            new Proto.SetProfileRequest { SealedProfile = ByteString.CopyFrom(1, 2, 3) }, GrpcServer.As(token));
+        await new Proto.UserService.UserServiceClient(server.Channel).LeaveServerAsync(
+            new Proto.LeaveServerRequest { PreserveData = preserveData }, GrpcServer.As(token));
+        var profiles = server.Services.GetRequiredService<IMemberProfileStore>();
+
+        if (preserveData)
+        {
+            // Still there while the account might come back.
+            Assert.Single(await profiles.FindAsync([id], default));
+
+            var users = server.Services.GetRequiredService<IUserStore>();
+            var preserved = (await users.FindByIdAsync(id, default))!;
+            await users.UpdateAsync(preserved with { DataExpiresAtUtc = DateTime.UtcNow.AddMinutes(-1) }, default);
+            var sweep = server.Services.GetServices<IHostedService>().OfType<RetentionCleanupService>().Single();
+            Assert.Equal(1, await sweep.SweepAsync(default));
+        }
+
+        Assert.Empty(await profiles.FindAsync([id], default));
     }
 }
