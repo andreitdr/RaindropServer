@@ -78,6 +78,11 @@ They cover:
 - the stores under real concurrency: racing commits for one epoch, racing key-package claims, history
   paging across plaintext and encrypted messages
 - the delivery-service and device-service rules
+- group recovery (`GroupRecoveryTests.cs`): generations, resets by report or by a manager, and group bans
+- roles (`RoleTests.cs`): unknown permissions kept, who may hand out what, the built-in roles, the dashboard's
+  role endpoints
+- signing in while the member is removed or leaves (`SignInRaceTests.cs`, part of `DeviceAuthTests`)
+- the ICE candidate rewriter (`LiveKitCandidateRewriterTests.cs`)
 - attachments: the ciphertext-length contract with the Rust core, the store's claim races, the upload /
   attach / download rules over a real folder, and the v2 attestation bytes against a golden vector
 - configuration: what `ServerConfig` makes of a mistyped `raindrop.json`, every component's own
@@ -193,7 +198,11 @@ it exports the committed `HEAD` (or `--ref`) with `git archive`, and RaindropPro
 beside it, builds the image on the server, restarts `server`, and checks — with `ServerCli probe` run
 inside the container — that the server's identity key did not change. `--dry-run` changes nothing, and
 deploying an older ref is the rollback. State (`data/`, `.env`) lives outside the build context on the
-server and is never touched. Nothing about the target is built in: the first run asks for host, user and
+server: `data/` is never touched, and `.env` is created with generated secrets, then only given the setup's
+answers and a new value for a secret that is missing, too short or was published (`PUBLISHED_LIVEKIT_SECRETS`,
+hashes of the ones releases shipped). A changed LiveKit pair skips the pre-start LiveKit check, since the
+running LiveKit still holds the old one. The script is to become an installer, so a server must never need
+`.env` edited by hand. Nothing about the target is built in: the first run asks for host, user and
 directory and remembers them in the git-ignored `deploy.local.env` (`--host`/`--user`/`--dir` and
 `DEPLOY_*` override). A server setup step (first deploy, first deploy after a release adds a question, or
 `--setup`; `--notifications on|off`, `--push-url <https url>|none` for scripts) asks whether to turn
@@ -249,12 +258,13 @@ xUnit suites), built against the sibling RaindropProto checkout:
   setup code printed at start; in-memory cookie sessions. The page is plain HTML/JS embedded in the
   assembly, under a strict CSP. Host metrics are per OS (`/proc`, Mach/`sysctl` and Win32 P/Invoke),
   container metrics read the cgroup. It also manages roles (`DashboardRoles`: list, edit permissions,
-  create, delete, give and take away), each change written to its audit log. A second page, Reports (`#reports`,
+  create, delete, give and take away) and kicks, bans and invites (`DashboardModeration`), each change
+  written to its audit log. A second page, Reports (`#reports`,
   `DashboardReports`), lists, resolves, dismisses and reopens reported messages, deletes the message and kicks or
   bans its author; `GET /api/status` carries `openReports`. Idle unless `dashboard.enabled`.
-- **PushGateway** (`PushGateway/`) — a small, stateless ASP.NET Core service that the **app publisher**
-  runs, never a server owner ([`docs/push-gateway.md`](docs/push-gateway.md)). It holds the APNs `.p8`
-  key and the Firebase service account, which cannot be given to every owner. A phone registers its
+- **PushGateway** (`PushGateway/`) — a small, stateless ASP.NET Core service that a **server owner**
+  runs, unless they use one run by somebody they trust ([`docs/push-gateway.md`](docs/push-gateway.md)). It holds the APNs `.p8`
+  key and the Firebase service account of the app the members install, and can push only to that app. A phone registers its
   platform token with it (`POST /v1/register`) and gets back a sealed gateway token, which servers
   cannot read or forge; servers then send it AES-GCM-encrypted pushes (`POST /v1/push`), which it
   forwards to APNs or FCM as opaque data without ever learning their contents. It stores nothing,
@@ -287,15 +297,15 @@ contract records are not protobuf types and must stay that way.
 - **Authentication**: `RaindropInterceptor` resolves `authorization: Bearer <token>` metadata through
   `ISessionStore.TryValidate` before any handler runs (`missing_token`, `invalid_session`) — for every
   call shape, streams included. Right after, it takes one token from the account's bucket for the
-  method's policy class (`AccountRateLimiter.Acquire`, `RateLimitPolicies.For`; see **Configuration**). A method marked `[AllowAnonymous]` skips it; nine do (`GetServerInfo`,
-  `GetUserStatus`, `CheckUsername`, `BeginAuth`/`CompleteAuth`/`RequestRecovery`, and `GetSealedRoot`/`StartPairing`/`TakePairingApproval`). Handlers read the caller with `context.Session()`.
+  method's policy class (`AccountRateLimiter.Acquire`, `RateLimitPolicies.For`; see **Configuration**). A method marked `[AllowAnonymous]` skips it; ten do (`GetServerInfo`,
+  `GetUserStatus`, `CheckUsername`, `BeginAuth`/`CompleteAuth`/`RequestRecovery`, and `GetSealedRoot`/`GetRecoveryAuthority`/`StartPairing`/`TakePairingApproval`). Handlers read the caller with `context.Session()`.
 - **Errors**: services and the library throw `ApiException` (`ApiException.Conflict("username_taken",
   …)`). Its `ApiErrorKind` picks the gRPC status (BadRequest→INVALID_ARGUMENT, Unauthorized→
   UNAUTHENTICATED, Forbidden→PERMISSION_DENIED, NotFound→NOT_FOUND, Conflict→FAILED_PRECONDITION,
-  TooLarge→RESOURCE_EXHAUSTED, ServiceUnavailable→UNAVAILABLE), and its code becomes the
+  TooLarge→RESOURCE_EXHAUSTED, Unavailable→UNAVAILABLE), and its code becomes the
   `google.rpc.ErrorInfo.reason` (domain `raindrop`) in the details trailer — what clients branch on.
   An `ApiException` may also carry `Metadata` (sent as `ErrorInfo.metadata`) and `RetryAfter` (sent as a
-  `google.rpc.RetryInfo` detail next to the `ErrorInfo`); rate-limit refusals set it.
+  `google.rpc.RetryInfo` detail next to the `ErrorInfo`); rate-limit refusals set it, except the cooldown in `ResetGroup`.
   Anything else is `INTERNAL`/`internal_error`, logged, never leaked. Every reason is listed in
   `../RaindropProto/docs/errors.md`; a new one goes there too.
 - **Ids** arrive as strings: malformed is `invalid_payload`; empty becomes `Guid.Empty`, which the
@@ -319,7 +329,7 @@ Protobuf only — see [`docs/wire-formats.md`](docs/wire-formats.md) and Raindro
 `docs/conventions.md`. UUIDs are canonical lower-case strings (certificates and attestations sign ids as
 text), times are `Timestamp`, crypto blobs are `bytes`, open sets (permissions, channel types, leave
 reasons, capabilities) stay strings and closed ones (presence, user state, role kind, attachment kind,
-upload state) are enums with an `UNSPECIFIED` zero. The only non-protobuf bytes the server handles are
+upload state, removal kind, screen share kind, report status, identity reset reason, push platform) are enums with an `UNSPECIFIED` zero. The only non-protobuf bytes the server handles are
 LiveKit's: its signalling (relayed as it came, except that loopback ICE candidates are pointed at the
 address the client reached Raindrop by — `LiveKitCandidateRewriter`), Twirp's JSON error bodies, and its
 JWTs.
@@ -365,7 +375,7 @@ encryption sits on top — see **End-to-end encryption** below.
 
 `RaindropServer/E2ee/`; full reference [`docs/e2ee.md`](docs/e2ee.md). MLS runs on clients (the Rust
 core in `../RaindropCrypto`); **the server holds public keys and opaque blobs only**. Implemented so far:
-the identity layer, the MLS delivery service, encrypted text messages and encrypted calls.
+the identity layer, the MLS delivery service, encrypted text messages, attachments and encrypted calls.
 
 - **Identity key per user** (Ed25519, public half stored in `raindrop_user_identities`); the first
   device signed in establishes it, later certificates signed by another key get `identity_mismatch`.
@@ -473,7 +483,7 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   sends `message.reported` to administrators (`administrator`, checked server-wide whatever the channel). Review (capability `moderation.reports.v1`, `ServerIdentity.ReportsCapability`): a report has a
   `ReportStatus` (stored as `open`/`resolved`/`dismissed`), `ListAsync` pages by `MessageCursor` over
   `(reported_at, report_id)` — server-wide with no channel, else per channel — and `ResolveAsync` closes or
-  reopens it, sending `message.report_updated` (nothing if the status is unchanged); report times are cut to
+  reopens it, sending `message.report_updated` (nothing if neither the status nor the note changes); report times are cut to
   the microsecond with `MessageClock.Now`. `ListAsync`, `FindAsync`, `SetStatusAsync` and `CountAsync(ReportStatus)` of `IMessageReportStore` have
   refusing defaults. `ListReports` and `ResolveReport` need `Administrator` (the owner included), not
   `ManageMessages`; `ListReports` with a channel also needs the caller to see it, and `ResolveReport` checks
@@ -483,7 +493,8 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
   `MessageDeletion.DeletedBy` is `Guid.Empty`, `deleted_by` null). Migration 0010; `ResolveReport` is in
   the `changes` rate-limit class. A message with
   files is attested under `raindrop/message-attestation/v2`, which also signs each file's id and ciphertext
-  hash; the server checks those against the files stored with the message.
+  hash. The report gets the files the server stored with the message, but only if the attestation names at
+  least one of them (or the report is of an edit); names that match nothing are ignored, not refused.
   **Files** (capability `moderation.report_files.v1`, `ServerIdentity.ReportFilesCapability`): a reporter may
   reveal the files' keys (`RevealedFiles`; an unknown id is ignored, a key that is not 32 bytes is
   `invalid_attachment`), and the body may then be empty. `raindrop_report_files` (migration 0012) copies what
@@ -496,7 +507,7 @@ the identity layer, the MLS delivery service, encrypted text messages and encryp
 - Seams: `IDeviceStore` (a driver factory with a refusing default), `IPairingRelay`,
   `IDeviceListener`, `ISessionStore.BindDevice`/`RemoveAllForDevice` (refusing defaults), `E2eeOptions`;
   `IE2eeMembershipPolicy`, `IMlsGroupStore`/`IKeyPackageStore`/`IWelcomeStore`; registered by
-  `AddRaindropE2ee`, called from `AddRaindropServer`. Capabilities `e2ee.devices.v1`, `e2ee.delivery.v1`, `identity.replacement.v1`;
+  `AddRaindropE2ee`, called from `AddRaindropServer`. Capabilities `e2ee.devices.v1`, `e2ee.delivery.v1`, `e2ee.group-reset.v1`, `identity.replacement.v1`;
   `attachments.v1` while attachments are enabled.
 
 ### Users
@@ -641,7 +652,7 @@ login like everything else about them. A client is *told* what it may do, so it 
 button rather than let a request fail — but it is never trusted about it: every check runs here.
 
 `Permission` is a `[Flags]` enum backed by `long` rather than `int`, so the code has room for another
-fifty permissions; in the database they are stored **by name** (see **Database modules**). Permissions
+forty or so permissions; in the database they are stored **by name** (see **Database modules**). Permissions
 are hard-coded per build: each server advertises the ones it knows through `ListPermissions` (with a
 title and a category for an editor), so a client sees each server's own set. Users get roles only,
 never permissions directly. The permissions are `ViewChannel`, `SendMessages`,
@@ -676,7 +687,7 @@ server is somebody registering and expecting to own it.
   everyone and it is refused as a target for assign and unassign. Its permissions are editable (that
   is how an owner closes a server down to read-only); its name is not, and it cannot be deleted. It
   is seeded from `RoleOptions.DefaultMemberPermissions` — view, post, attach files, create channels,
-  connect, speak — and *only* seeded: changing that setting later does not reach back and overwrite what
+  connect, speak, video, share screen — and *only* seeded: changing that setting later does not reach back and overwrite what
   administrators have since made it. A permission a later build introduces for everybody reaches an
   already-seeded `everyone` role **once**, through `PermissionRollouts` (recorded in
   `raindrop_permission_rollouts`, so an owner who removes it keeps it removed). The list is in code
@@ -696,9 +707,10 @@ granted the role from the console instead.
 #### Who may change what
 
 Every write goes through `RoleService`, which has one core method per operation taking the caller's
-permissions (`Permission? caller`). The gRPC methods pass the caller's; the console and the dashboard
-use the `*FromConsoleAsync` twins (`Create`, `Update`, `Delete`, `Assign`, `Unassign`, `Get`), which
-skip the permission check — the owner at the console is trusted — but keep the built-in role rules,
+permissions (`Permission? caller`). The gRPC methods pass the caller's; the dashboard
+uses the `*FromConsoleAsync` twins (`Create`, `Update`, `Delete`, `Assign`, `Unassign`) and
+`GetForConsoleAsync`, and the console's `grant` and `revoke` use `GrantFromConsoleAsync` and
+`RevokeFromConsoleAsync`. They skip the permission check — the owner at the console is trusted — but keep the built-in role rules,
 unique names, the last-owner guard and the events. Two rules do the work:
 
 - **The built-in roles are protected**, as above.
@@ -711,7 +723,8 @@ unique names, the last-owner guard and the events. Two rules do the work:
 
 One more guard: **the last member holding the owner role keeps it.** There is no account above them
 to put a server with no owner right again. Ownership is transferred by granting the role to somebody
-else first.
+else first. The console's `revoke` checks this too: `RevokeFromConsoleAsync` answers with a line saying so
+instead of throwing, and changes nothing.
 
 #### Resolving
 
@@ -842,7 +855,7 @@ event sent it — which markers and cursors depend on.
 #### Permissions
 
 Channels own no permission rules of their own: every check goes through the one `IPermissionResolver`
-that `Roles/` registers — see **Roles and permissions** below. What channels contribute is which
+that `Roles/` registers — see **Roles and permissions** above. What channels contribute is which
 permission each operation needs (`SendMessages` to post, `RenameChannels` to rename,
 `DeleteChannels` to delete, `ManageMessages` to remove somebody else's message) and the fact that
 `ChannelService.ResolveAsync` asks once and hands the answer to the type's own service.
@@ -880,8 +893,8 @@ names exactly the granted sources, `UpdateParticipant` when that changes mid-cal
   closed. A resuming client reconnects within that time.
 - **The signalling relay** — the one route that is not gRPC. Clients connect LiveKit's SDK to
   `/api/channels/voice/signal` on the server they already pin (mapped by `VoiceSignalRoutes` when a
-  transport registers an `IVoiceSignalRelay`), and `LiveKitSignalRelay` forwards only `rtc` and
-  `rtc/validate` — one certificate, LiveKit's HTTP port stays private, and the relay refuses a token
+  transport registers an `IVoiceSignalRelay`), and `LiveKitSignalRelay` forwards only `rtc`,
+  `rtc/validate`, `rtc/v1` and `rtc/v1/validate` — one certificate, LiveKit's HTTP port stays private, and the relay refuses a token
   whose member Raindrop has not admitted to that room. Only LiveKit's media ports (UDP 7882, TCP 7881)
   face the internet. It reads one kind of message on the way to the client: ICE candidates LiveKit
   advertised on loopback (its default `--node-ip`) are pointed at the address the client reached
@@ -1003,9 +1016,12 @@ clients exactly like a call's.
 ### Database modules
 
 `IDatabaseDriver` is the whole contract: a name, a store per kind of data (`IUserStore`,
-`IChannelStore`, `IRoleStore`, `ITextMessageStore`, `IDeletedMessageStore`, `IVoiceMuteStore`,
-`IAttachmentStore`, `IReadMarkerStore`, `INotificationMuteStore`, `IPushTargetStore`, and `IDeviceStore`/`IServerBanStore`/`IInviteStore`, whose factories have refusing default implementations so older
-drivers still load), idempotent baseline schema DDL (`EnsureSchemaAsync`), schema migrations (`GetSchemaStatusAsync`,
+`IChannelStore`, `IRoleStore`, `ITextMessageStore`, `IDeletedMessageStore`, `IVoiceMuteStore`, and
+`IDeviceStore`, `IIdentityVaultStore`, `IAuthenticatorStore`, `IRecoveryStore`, `IIdentityReplacementStore`,
+`IMlsGroupStore`, `IKeyPackageStore`, `IWelcomeStore`, `IMessageReportStore`, `IMessageUpdateStore`,
+`IMessagePinStore`, `IChannelLayoutStore`, `IMemberBlockStore`, `IMemberProfileStore`, `IAttachmentStore`,
+`IReadMarkerStore`, `INotificationMuteStore`, `IPushTargetStore`, `IServerBanStore` and `IInviteStore`, whose
+factories have refusing default implementations so older drivers still load), idempotent baseline schema DDL (`EnsureSchemaAsync`), schema migrations (`GetSchemaStatusAsync`,
 `MigrateSchemaAsync`; default bodies that do nothing, so a non-relational driver still loads), and its dev-only counterpart
 `ResetSchemaAsync` (drops every table, refuses by default so an older driver still loads) — see
 **Configuration** below for `database.wipeOnStartup`. Drivers
@@ -1024,9 +1040,10 @@ columns, because the three databases disagree on GUID typing and byte order.
 Byte-array parameters go through `RelationalStore.AddBytes`, which types them as binary even when null:
 SQL Server rejects an untyped null for a `varbinary` column, where SQLite and PostgreSQL shrug.
 
-`ITextMessageStore` has two default methods that refuse, like the factories: `ReadHistoryAfterAsync`
-(history forward from a cursor) and `FindLatestAsync` (the newest undeleted message, optionally leaving
-out one author's — what unread is measured against).
+`ITextMessageStore` has five default methods that refuse, like the factories: `ReadHistoryAfterAsync`
+(history forward from a cursor), `FindLatestAsync` (the newest undeleted message, optionally leaving
+out one author's — what unread is measured against), `PurgePlaintextAsync`, and `FindExpiredAsync` and
+`RemoveAsync` (disappearing messages).
 
 Two things could not stay in that common subset. The row limit message history needs: SQLite and
 PostgreSQL take `LIMIT`, SQL Server wants `OFFSET … FETCH`, so it is asked of the driver through
@@ -1062,6 +1079,7 @@ tables, so existing databases gain them without an `ALTER`. The first real migra
 `raindrop_encrypted_messages` and `raindrop_message_updates` (0009), and status columns on
 `raindrop_message_reports` (0010), and `raindrop_recovery_authorities`, `raindrop_displaced_authenticators`
 plus `reset_at` and `reset_reason` on `raindrop_user_identities` (0011), and `raindrop_report_files` (0012).
+The migration ledger is `raindrop_schema_migrations`.
 
 `EnsureSchemaAsync` is the frozen **baseline**: it only creates what is missing, and its statement
 lists (`SchemaStatements` in each driver) must never be edited again. Every schema change from now on
@@ -1090,8 +1108,8 @@ consistent. So deleting a role deletes its assignments explicitly.
 ### Wiring
 
 - `AddRaindropServer(configureUsers?, configureChannels?, configureRoles?, configureEvents?,
-  configureVoice?, configureAttachments?, configureE2ee?, configureNotifications?)` registers the
-  domain: events, the user subsystem, roles, attachments, channels and every kind of channel this server
+  configureVoice?, configureAttachments?, configureE2ee?, configureNotifications?,
+  configureRateLimits?)` registers the domain: rate limits, events, the user subsystem, roles, attachments, channels and every kind of channel this server
   can host, voice, E2EE, and notifications. No transport.
 - `AddRaindropGrpc()` (in `RaindropServer.Grpc`) serves it: `AddGrpc` with `RaindropInterceptor` and the
   message limits, the `ProtobufEventEncoder`, and the route contributor mapping every service. Call it
@@ -1174,7 +1192,7 @@ signed-in calls per **account**, not per device: `AccountRateLimiter` keeps an i
 it. The classes (`RateLimitPolicies`) are `messages`, `uploads`, `changes` and `default`, each a `burst`
 and `perMinute`; a refusal is `rate_limited` (`RESOURCE_EXHAUSTED`) with a `RetryInfo`. The anonymous
 per-address limit (`RequestThrottle`, `anonymousRequestsPerMinute`) covers `BeginAuth`, `CompleteAuth`,
-`RequestRecovery`, `GetSealedRoot`, `StartPairing`, `CheckUsername` and
+`RequestRecovery`, `GetSealedRoot`, `GetRecoveryAuthority`, `StartPairing`, `CheckUsername` and
 `GetUserStatus`; `GetServerInfo` and `TakePairingApproval` are not counted.
 
 The `attachments` section is `enabled`, `storagePath` (relative to the executable; back it up with the
@@ -1199,7 +1217,8 @@ creation and logs it loudly. No confirmation, no undo; `DatabaseOptions.Validate
 warning whenever it's on. `docker-compose.yml` wires it into the `server` service, off by default —
 see `docs/local-development-and-docker.md#wiping-the-database-on-every-start`.
 
-The `voice` section is `provider` (`livekit`, or null for no voice — the default), `maximumParticipants`,
+The `voice` section is `provider` (`livekit`, or null for no voice — the default when it is left out, and what
+the shipped `raindrop.json` has, with no key or secret; `docker-compose.yml` sets all three), `maximumParticipants`,
 `maximumCameraPublishers` (how many cameras one call carries at once; 0 switches camera video off and
 withdraws `voice.video.v1`), `maximumScreenShares` (how many shares one call carries at once, 2 by
 default; 0 switches screen sharing off and withdraws `voice.screen.v1`), `maximumScreenShareHeight`
@@ -1221,13 +1240,15 @@ about voice should present it as the ordinary way to run one.
 **Everything in the file is validated before the server listens, and every problem is reported at
 once** rather than one per restart. Each component validates its own settings by taking a
 `ConfigurationReport` (`RaindropServer/Configuration/`) — `DatabaseOptions`, `UserOptions`,
-`ChannelOptions`, `RoleOptions`, `VoiceOptions`, `LiveKitOptions`, `ServerHostOptions` — while
+`ChannelOptions`, `RoleOptions`, `VoiceOptions`, `LiveKitOptions`, `AttachmentOptions`,
+`NotificationOptions`, `RateLimitOptions`, `DashboardOptions`, `ServerHostOptions` — while
 `ServerConfig.Load` checks the file itself: JSON that does not parse, a setting this build does not
 have (an error, with the nearest real name suggested, because the deserializer would silently ignore
 it and leave a default nobody chose), a value of the wrong kind, and `RAINDROP_*` variables that are
 empty, malformed or misspelled. What can only be found out by asking is an `IStartupCheck`, run by
 `services.RunRaindropStartupChecksAsync()` after registration and before the port opens; a plugin
-registers its own with `AddStartupCheck<T>()`. `LiveKitStartupCheck` is the one this build ships:
+registers its own with `AddStartupCheck<T>()`. This build ships four: `AttachmentStorageStartupCheck`,
+`PushGatewayStartupCheck`, `DashboardStartupCheck` and `LiveKitStartupCheck`. The last checks that
 LiveKit's host resolves, it answers, it is LiveKit, it accepts this server's key and secret, and its
 clock is within 30 seconds of ours. `voice.startupCheck` decides whether an *unreachable* media
 server is a warning or a refusal to start; credentials it actively refuses are an error either way,

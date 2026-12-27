@@ -1,11 +1,30 @@
 # Deploying to a server
 
-[`deploy.sh`](../deploy.sh) puts the server on a machine you reach over SSH that runs Docker. It exports
-a git ref of this repository and one of the sibling [RaindropProto](../../RaindropProto/README.md) (the
-wire protocol the server compiles), builds the image **on that machine** with the same
-`docker-compose.yml` you use locally
-([Local development & Docker](local-development-and-docker.md)), restarts the `server` service, and
-checks that the server came back as the same server.
+[`deploy.sh`](../deploy.sh) puts the server on a machine you reach over SSH that runs Docker. It exports a git
+ref of this repository and one of the sibling [RaindropProto](../../RaindropProto/README.md) (the wire protocol
+the server compiles), builds the image on that machine with the same `docker-compose.yml` you
+[use locally](local-development-and-docker.md), restarts the `server` service, and checks that the server came
+back as the same server.
+
+## Contents
+
+- [Running `deploy.sh`](#running-deploysh)
+  - [Where it deploys to](#where-it-deploys-to)
+- [What a deploy does](#what-a-deploy-does)
+  - [The identity check](#the-identity-check)
+  - [What is refused](#what-is-refused)
+- [Layout on the server](#layout-on-the-server)
+- [First deploy](#first-deploy)
+  - [Docker and SSH](#docker-and-ssh)
+  - [The generated `.env`](#the-generated-env)
+  - [Ports to open](#ports-to-open)
+  - [The first build](#the-first-build)
+  - [The server setup: notifications](#the-server-setup-notifications)
+- [Rolling back](#rolling-back)
+- [Backups](#backups)
+- [Troubleshooting](#troubleshooting)
+
+## Running `deploy.sh`
 
 ```bash
 ./deploy.sh                  # deploy HEAD, after showing the plan and asking
@@ -16,139 +35,187 @@ checks that the server came back as the same server.
 ./deploy.sh --setup          # ask the server's setup questions again (notifications)
 ```
 
-No target is built in. The first run asks for the server's address, the SSH user and the directory
-(explaining each, with links to Docker's install pages) and remembers the answers in `deploy.local.env`
-beside the script, which git ignores and `push-setup.sh` reads too. The flags `--host`, `--user`, `--dir`
-and the environment variables `DEPLOY_HOST`, `DEPLOY_USER`, `DEPLOY_DIR` override what it remembers; the
-directory is `raindrop` in that user's home unless told otherwise. `--host` may be a name from
-`~/.ssh/config`. RaindropProto is read from `../RaindropProto` (`--proto-dir`
-or `DEPLOY_PROTO_DIR` to point elsewhere), at its `HEAD` unless `--proto-ref` says otherwise.
+### Where it deploys to
 
-Examples below write `<user>@<host>` for the target you gave.
+No target is built in. The first run asks for the server's address, the SSH user and the directory, explaining
+each and linking to Docker's install pages. It remembers the answers in `deploy.local.env` beside the script,
+which git ignores and `push-setup.sh` reads too.
+
+The flags `--host`, `--user` and `--dir`, and the environment variables `DEPLOY_HOST`, `DEPLOY_USER` and
+`DEPLOY_DIR`, override what it remembers. `--host` may be a name from `~/.ssh/config`. The directory is
+`raindrop` in that user's home unless told otherwise.
+
+RaindropProto is read from `../RaindropProto`, or from where `--proto-dir` or `DEPLOY_PROTO_DIR` points, at its
+`HEAD` unless `--proto-ref` says otherwise.
+
+The examples below write `<user>@<host>` for the target you gave.
 
 ## What a deploy does
 
-1. **Exports the ref**, and the RaindropProto ref, with `git archive`. Only committed files travel, so no
-   `.env`, `data/` or build output can leak in, and what runs is always traceable to a pair of commits.
-   Uncommitted changes in either repository are **not** deployed; the script warns when there are some.
-2. **Checks the server** (read-only): Docker usable without `sudo`, Compose v2 present, disk space,
-   what is deployed now, whether it answers.
-3. **Refuses**, before anything live is touched, a configuration that would do harm — see below.
-4. **Builds the image on the server.** A Mac and the server may not share a CPU architecture, and
-   building where the image runs avoids emulation and needs no registry. The running server keeps
-   serving until the build has succeeded.
-5. **Checks the configuration** by running `docker compose run --rm --no-deps -T server check` on the new
-   image, with the server's `.env`: `ServerCli check` validates `raindrop.json` and the `RAINDROP_*`
-   variables and runs every startup check (the media server, the attachments folder, the dashboard, the
-   push gateway) without starting the server, opening a port or touching the database or the
-   certificate ([Configuration](configuration.md#checking-without-starting)). If it fails, the deploy
-   stops there and the running server is left alone.
-6. **Restarts** with `docker compose up -d server`, which also keeps `postgres` and `livekit` up as the
-   compose file describes. A service whose configuration did not change is not recreated, so a deploy
-   restarts the server and nothing else.
-7. **Waits** (up to 120 s) for the new server to answer its handshake. Over SSH it runs `ServerCli probe`
-   inside the container: a gRPC `GetServerInfo` call that prints the protocol version, fingerprint and
-   identity key as `key=value` lines, so this machine needs nothing but `git`, `ssh` and `sed`. It gives up early once
-   the container has kept restarting for 20 s (the server exits when it cannot reach its database and
-   leaves the retrying to Docker, so a restart or two on a first start is normal), and prints the
-   server's log if it never comes up.
-8. **Compares the identity key** the server serves with the one it served before. Clients pin that key
-   ([Transport security](transport-security.md#the-server-identity-key-changing-the-certificate-without-breaking-pins)),
-   so a different one means `data/server` was empty or not mounted; the deploy is reported as failed
-   and is not recorded. A replaced certificate with the same key is only a warning.
+1. Exports the ref, and the RaindropProto ref, with `git archive`. Only committed files travel, so no `.env`,
+   `data/` or build output can leak in, and what runs can always be traced to a pair of commits. Uncommitted
+   changes in either repository are not deployed; the script warns when there are some.
+2. Checks the server without changing it: Docker usable without `sudo`, Compose v2 present, disk space (a
+   warning under 3 GB), what is deployed now, and whether it answers.
+3. [Refuses a configuration that would do harm](#what-is-refused), before the running server or its files are
+   replaced.
+4. Builds the image on the server. A Mac and the server may not share a CPU architecture, and building where
+   the image runs avoids emulation and needs no registry. The running server keeps serving until the build has
+   succeeded.
+5. Checks the configuration with the new image: `docker compose run --rm --no-deps -T server check`, with the
+   server's `.env`. `ServerCli check` validates `raindrop.json` and the `RAINDROP_*` variables and runs every
+   startup check (the media server, the attachments folder, the dashboard, the push gateway). It does not start
+   the server, open a port, or touch the database or the certificate
+   ([Configuration](configuration.md#checking-without-starting)). If it fails, the deploy stops there and the
+   running server is left alone. When LiveKit's key or secret has changed, this check does not ask LiveKit,
+   which still holds the old pair until step 6; the new server asks it as it starts.
+6. Restarts with `docker compose up -d server`, which also keeps `postgres` and `livekit` up as the compose
+   file describes. A service whose configuration did not change is not recreated, so of these only the server
+   restarts, and `livekit` too when its key pair changed. Where `data/push/gateway.env` exists, the deploy also
+   builds and starts the
+   [push gateway](push-gateway.md#beside-the-server-on-the-owners-own-docker-host).
+7. Waits up to 120 s for the new server to answer its handshake. Over SSH it runs `ServerCli probe` inside the
+   container: a gRPC `GetServerInfo` call that prints the protocol version, fingerprint and identity key as
+   `key=value` lines. This way your machine needs only `git`, `ssh` and `sed` (and `curl`, to check a push
+   gateway from here). It gives up early once the container has kept restarting for 20 s, and prints the server's
+   log if it never comes up. A restart or two on a first start is normal: the server exits when it cannot reach
+   its database and leaves the retrying to Docker.
+8. Compares the identity key with the one from before, and records the release.
 
-   The first deploy after the move to gRPC replaces a server that has no `probe` command. The image
-   marks that it has one (`SERVERCLI_HAS_PROBE`), so the script does not run it in an older container.
-   It cannot learn the old key this way either, so it warns that the identity check is skipped this
-   once. Compare the `Server identity` line in the log by hand afterwards.
+The plan shows a `notify` line, with what the setup chose for notifications, and a `checked by` line for the
+configuration check in step 5.
 
-The plan shows a `notify` line (what the setup chose for notifications) and a `checked by` line (the
-configuration check above).
+### The identity check
+
+Clients pin the server's identity key
+([Transport security](transport-security.md#the-server-identity-key-changing-the-certificate-without-breaking-pins)).
+A different key after a deploy means `data/server` was empty or not mounted, so the deploy is reported as
+failed and is not recorded. A replaced certificate with the same key is only a warning.
+
+The first deploy after the move to gRPC replaces a server that has no `probe` command. The image marks that it
+has one (`SERVERCLI_HAS_PROBE`), so the script does not run it in an older container. It cannot learn the old
+key then, and warns that it skips the check this once. Compare the `Server identity` line in the log by hand
+afterwards.
 
 ### What is refused
 
-Everything found is reported together, and nothing on the server has changed when it is:
+Problems are reported together where they can be, and the running server and its source are untouched when a
+deploy is refused. The server's `.env` may already have been created, or had
+[missing secrets](#the-generated-env) or the [setup's answers](#the-server-setup-notifications) written to it.
 
-- `RAINDROP_DEV_WIPE_DATABASE` is on in the server's `.env` — it would drop every table on each start
-  ([Local development & Docker](local-development-and-docker.md#wiping-the-database-on-every-start)).
-- `POSTGRES_PASSWORD` is still the `.env.example` placeholder.
-- Docker Compose rejects the configuration, for example a required variable missing from `.env`
-  (`docker compose config` runs against the new compose file and the server's `.env`).
-- `.env` is missing but `data/postgres` exists: the database's password came from the `.env` that is
-  gone, and a newly generated one would lock the server out of its own data.
+- `RAINDROP_DEV_WIPE_DATABASE` is on in the server's `.env`. It would
+  [drop every table on each start](local-development-and-docker.md#wiping-the-database-on-every-start).
+- `POSTGRES_PASSWORD` is still the `.env.example` placeholder and `data/postgres` was created with it. Before the
+  database exists, the deploy generates a password instead.
+- Docker Compose rejects the configuration, for example because a required variable is missing from `.env`.
+  (`docker compose config` runs against the new compose file and the server's `.env`.)
+- `.env` is missing but `data/postgres` exists. The database's password came from the `.env` that is gone, and a
+  newly generated one would lock the server out of its own data.
 - A `docker-compose.override.yml` that `deploy.sh` did not write is in the way.
 
 ## Layout on the server
 
 | Path (under the deploy directory) | What it is | A deploy |
 |---|---|---|
-| `.env` | Passwords and settings, mode 600 | Created once, never overwritten, never copied off the machine |
-| `data/` | The database, the TLS certificate and identity key, the encrypted attachments | **Never touched** |
-| `src/` | The exported source; the Docker build context | Replaced wholesale |
-| `proto/` | The exported RaindropProto; the build's second context (`raindrop_proto`) | Replaced wholesale |
-| `docker-compose.yml`, `livekit.yaml` | Copied from the export | Replaced |
-| `docker-compose.override.yml` | Written by the script; points the build at `src/` and `proto/` | Rewritten |
-| `.deployed`, `deploy.log` | The last release that came up healthy (server and protocol commits), and the history of them | Updated only after a healthy deploy |
+| `.env` | Passwords and settings, mode 600 | Creates it once and never copies it off the machine. Afterwards it writes the two notification settings, and [generates](#the-generated-env) a secret that is missing, too short or published |
+| `data/` | The database, the TLS certificate and identity key, the encrypted attachments | Never deletes or replaces anything in it; only corrects the owner of files in `data/server` |
+| `src/` | The exported source; the Docker build context | Replaces it whole |
+| `proto/` | The exported RaindropProto; the build's second context (`raindrop_proto`) | Replaces it whole |
+| `docker-compose.yml`, `livekit.yaml` | Copied from the export | Replaces them |
+| `docker-compose.override.yml` | Written by the script; points the build at `src/` and `proto/` | Rewrites it |
+| `.deployed`, `deploy.log` | The last release that came up healthy (server and protocol commits), and the history of them | Updates them only after a healthy deploy |
 
-`src/` is deliberately not the directory that holds `data/`. On Linux, Postgres's data directory is
-unreadable to ordinary users, and a `docker build` whose context contains it fails with *permission
-denied*; Docker Desktop hides this, which is why it does not show up locally. Run `docker compose`
-commands by hand from the deploy directory (`cd raindrop && docker compose logs -f server`).
+`src/` is kept apart from the directory that holds `data/` on purpose. On Linux, Postgres's data directory is
+unreadable to ordinary users, and a `docker build` whose context contains it fails with *permission denied*.
+Docker Desktop hides this, which is why it does not show up locally.
+
+Run `docker compose` commands by hand from the deploy directory (`cd raindrop && docker compose logs -f server`).
 
 ## First deploy
 
-The first run asks where to deploy (see the top of this page). Then, once the server is reachable, the
-**server setup** below.
+The first run asks [where to deploy](#where-it-deploys-to) and then, once the server is reachable, goes through
+the [server setup](#the-server-setup-notifications).
 
-The server needs Docker with the Compose v2 plugin and a user that may run `docker` without `sudo`
-(`sudo usermod -aG docker <user>`, then log in again). Install an SSH key so the script does not ask for
-a password (it asks once per run either way; host keys are always verified):
+### Docker and SSH
+
+The server needs Docker with the Compose v2 plugin, and a user that may run `docker` without `sudo`
+(`sudo usermod -aG docker <user>`, then log in again). Install an SSH key so the script does not ask for a
+password. Without one it asks once per run. Host keys are always verified.
 
 ```bash
 ssh-keygen -t ed25519            # if you have no key yet
 ssh-copy-id <user>@<host>
 ```
 
-With no `.env` in the deploy directory, the first deploy creates one, and the plan says so before you
-confirm. It holds generated passwords (read from `/dev/urandom`, so no `openssl` is needed on the server,
-and none is printed),
-`RAINDROP_DEV_WIPE_DATABASE=false`, `LIVEKIT_NODE_IP` set to `--host` when that is an IPv4 address (the
-address LiveKit tells clients to send audio to — anything else, including a name, gets `127.0.0.1`, which
-works just as well: the signalling relay points each client at the address it reached the server by; see
-[Voice](voice.md#finding-livekits-address)), and Postgres bound to `127.0.0.1` rather than
-published to the network, since only the server container talks to it. Back `.env` up with `data/`:
-`data/postgres` is initialised with that password.
+### The generated `.env`
 
-Open these ports to the clients, if the server has a firewall: `5001/tcp` (the API, the event stream and
-the voice signalling relay), `7881/tcp` and `7882/udp` (LiveKit's media). **Do not** open `5002/tcp` to
-the internet: it is the [owner dashboard](dashboard.md), which answers only private networks and is for
-you alone. Set `RAINDROP_DASHBOARD_PUBLISH` in the server's `.env` to publish it on one LAN address, or to
-`127.0.0.1:5002` and reach it with `ssh -L 5002:127.0.0.1:5002 <server>`. Its first setup code is in
-`docker compose logs server`.
+With no `.env` in the deploy directory, the first deploy creates one, and the plan says so before you confirm.
+It holds:
 
-The first build pulls about 1 GB of base images; later ones reuse the layer cache. The server's
-certificate and identity key are generated when it first starts, so a client that connects after the
-first deploy pins them from then on.
+- Generated passwords, read from `/dev/urandom`, so the server needs no `openssl`. None is printed.
+- `RAINDROP_DEV_WIPE_DATABASE=false`.
+- `LIVEKIT_NODE_IP`, the address LiveKit tells clients to send audio to. It is the target's address when that is
+  an IPv4 address (a name from `~/.ssh/config` is looked up first), and `127.0.0.1` otherwise. That works just as
+  well, because the signalling relay points each client at the address it reached the server by
+  ([Voice](voice.md#finding-livekits-address)).
+- Postgres bound to `127.0.0.1` rather than published to the network, since only the server container talks to
+  it.
 
-The image runs as a non-root user, and Docker creates a missing `data/server` owned by root, which on
-Linux leaves the server unable to write its certificate and key. The deploy fixes the owner from inside a
-throwaway container (no `sudo`); only entries with the wrong owner are touched.
+Nothing in it has to be written by hand. A `.env` that is already there is kept, whoever wrote it, and the
+deploy generates only what the server could not safely run on, naming each one in the plan before you confirm:
+
+- `LIVEKIT_API_SECRET` that is missing, shorter than 32 characters, or the one that releases up to 26.12.0
+  Beta 2 shipped in `raindrop.json`
+- `MSSQL_SA_PASSWORD` that is missing (Compose asks for it even though SQL Server is not started)
+- `POSTGRES_PASSWORD` that is missing or still the placeholder, but only before `data/postgres` exists, because
+  the database keeps the password it was made with
+
+Back `.env` up with `data/`: `data/postgres` is initialised with that password.
+
+### Ports to open
+
+If the server has a firewall, open these to the clients:
+
+| Port | For |
+|---|---|
+| `5001/tcp` | The API, the event stream and the voice signalling relay |
+| `7881/tcp`, `7882/udp` | LiveKit's media |
+
+Do not open `5002/tcp` to the internet. It is the [owner dashboard](dashboard.md), which answers only private
+networks and is for you alone. Set `RAINDROP_DASHBOARD_PUBLISH` in the server's `.env` to publish it on one LAN
+address, or to `127.0.0.1:5002` and reach it with `ssh -L 5002:127.0.0.1:5002 <server>`.
+
+A first deploy lists these ports when it finishes. Until the dashboard is set up, a deploy also prints its
+address and one-time setup code, which `docker compose logs server` shows too.
+
+### The first build
+
+The first build pulls about 1 GB of base images; later ones reuse the layer cache. The server generates its
+certificate and identity key when it first starts, and a client that connects after that pins them.
+
+The image runs as a non-root user, and Docker creates a missing `data/server` owned by root. On Linux that
+leaves the server unable to write its certificate and key. The deploy fixes the owner from inside a throwaway
+container, which needs no `sudo`, and touches only entries with the wrong owner.
 
 ### The server setup: notifications
 
-Notifications (unread dots, mark as read, mute, and telling members about new messages) are the
-owner's choice and **off by default** ([Notifications](notifications.md#the-owners-switch)). The deploy asks
-about them on a first deploy, on the first deploy after this question was added (the server's `.env` has
-no `RAINDROP_NOTIFICATIONS_ENABLED`), and whenever you pass `--setup`. It explains what a server that
-keeps them stores, the privacy side (a notification says who wrote in which channel, never what) and links
-to the details, then asks whether to turn them on; the default is no.
+Notifications (unread dots, mark as read, mute, and telling members about new messages) are the owner's choice
+and [off by default](notifications.md#the-owners-switch). The deploy asks about them:
 
-On yes it explains phone pushes and push gateways step by step, with links (Firebase, Apple's APNs,
-nginx proxy manager or Caddy for the reverse proxy, Let's Encrypt, a note on Cloudflare), and asks for
-your own gateway's URL; empty means no phone pushes. It checks the format, then asks
-`<url>v1/health` from the deploying machine and shows the answer. When that fails you can re-enter the
-URL, keep it anyway or choose none; a Cloudflare 522 is explained (Cloudflare could not reach your
-origin). Setting the gateway up is [`push-setup.sh`](push-gateway.md#beside-the-server-on-the-owners-own-docker-host).
+- on a first deploy
+- on the first deploy after this question was added (the server's `.env` has no `RAINDROP_NOTIFICATIONS_ENABLED`)
+- whenever you pass `--setup`
+
+It explains what a server that keeps them stores, and that a notification says who wrote in which channel and
+never what. It links to the details, then asks whether to turn them on. The default is no.
+
+If you say yes, it explains phone pushes and push gateways step by step, with links (Firebase, Apple's APNs,
+nginx proxy manager or Caddy for the reverse proxy, Let's Encrypt, a note on Cloudflare). It then asks for your
+own gateway's URL; leave it empty for no phone pushes. It checks the format, asks `<url>v1/health` from the
+deploying machine and shows the answer. If the gateway cannot be reached you can re-enter the URL, keep it
+anyway or choose none. If something answers that is not a working gateway, you can re-enter the URL or choose
+none. A Cloudflare 521 or 522 is explained: Cloudflare could not reach your origin.
+[`push-setup.sh`](push-gateway.md#beside-the-server-on-the-owners-own-docker-host) sets the gateway up.
 
 For scripts, the flags answer without asking:
 
@@ -158,11 +225,14 @@ For scripts, the flags answer without asking:
 ./deploy.sh --push-url none
 ```
 
-Without a terminal, or with `--yes`, a server that was never asked stays off. The answers are written to
-the server's `.env` as `RAINDROP_NOTIFICATIONS_ENABLED` and `RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL`
-(an older `RAINDROP_PUSH_GATEWAY_URL` is migrated to the new name and removed), and every later deploy
-keeps them. `docker-compose.yml` passes `RAINDROP_NOTIFICATIONS_ENABLED` to the server (`false` when
-unset); the override the deploy writes passes the URL only when one is set.
+`--push-url` with an address turns notifications on, and the deploy stops if no working gateway answers there.
+Without a terminal, or with `--yes`, a server that was never asked stays off.
+
+The answers are written to the server's `.env` as `RAINDROP_NOTIFICATIONS_ENABLED` and
+`RAINDROP_NOTIFICATIONS_PUSH_GATEWAY_URL`, and every later deploy keeps them. An older
+`RAINDROP_PUSH_GATEWAY_URL` is moved to the new name and removed. `docker-compose.yml` passes
+`RAINDROP_NOTIFICATIONS_ENABLED` to the server (`false` when unset). The override the deploy writes passes the
+URL, and only when one is set.
 
 ## Rolling back
 
@@ -172,16 +242,22 @@ unset); the override the deploy writes passes the URL only when one is set.
 ./deploy.sh --ref <that commit>
 ```
 
-That is the same code path as any deploy, and the layer cache makes it quick. It redeploys older code
-against the **current** database. The schema only ever gains tables ([Database modules](database-modules.md)),
-so older code generally ignores what it does not know, but nothing checks that: take a database dump
-first when a release changes what is stored.
+This works like any other deploy, and the layer cache makes it quick. It runs older code against the current
+database, and nothing undoes the [schema migrations](database-modules.md#schema-migrations) a newer build
+applied. A build that has the migration runner refuses to start on a database a newer build has migrated, so
+going back past a migration needs a database dump taken before the upgrade. Take one before deploying a release
+that changes what is stored.
 
 ## Backups
 
-Back up three things together: `.env`, `data/server` (**the identity key and certificate** — losing the
-key locks out every client that pinned it — and the attachments) and the database. Copy Postgres with a
-dump rather than its live directory:
+Back up three things together:
+
+- `.env`
+- `data/server`, which holds the identity key, the certificate and the attachments. Losing the key locks out
+  every client that pinned it.
+- the database
+
+Copy Postgres with a dump rather than its live directory:
 
 ```bash
 ssh <user>@<host> 'cd raindrop && docker compose exec -T postgres sh -c '"'"'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"'"'"'' > raindrop.sql
@@ -192,12 +268,12 @@ ssh <user>@<host> 'cd raindrop && docker compose exec -T postgres sh -c '"'"'pg_
 | Symptom | Cause and fix |
 |---|---|
 | `Host key verification failed` | First connection from this machine. Run `ssh <user>@<host>` once, check the fingerprint, accept it. |
-| `docker is not usable … permission denied` | The user is not in the `docker` group; see First deploy. |
-| The build is killed or very slow | The server is short on memory. Add swap, or free some, and deploy again — the layer cache keeps the finished steps. |
-| `port is already allocated` | Something else on the server uses 5001, 7881 or 7882. Set `RAINDROP_PORT` in the server's `.env` for the first; the LiveKit ports are fixed in `docker-compose.yml`. |
-| The deploy stops at *checking the configuration* | `ServerCli check` found an error. Its report names the setting and what to do; fix `raindrop.json` or the server's `.env`, and deploy again. The running server was not touched. An unreachable push gateway is only a warning. |
-| The gateway answers 522 in the setup | Cloudflare reached no origin: check the DNS record, that the reverse proxy forwards to port 5003 of the host, and that the `pushgateway` service runs. |
-| A phone gets no pushes, the app is closed | Notifications off, no gateway URL, or a gateway without that platform's credentials. `docker compose logs server` shows the `Notifications:` line and the check's warnings; `./deploy.sh --setup` changes the answers. |
-| The new server does not come up | The script prints its log; the startup validation report ([Configuration](configuration.md#startup-validation)) names what is wrong. |
+| `docker is not usable … permission denied` | The user is not in the `docker` group; see [Docker and SSH](#docker-and-ssh). |
+| The build is killed or very slow | The server is short on memory. Add swap, or free some, and deploy again. The layer cache keeps the finished steps. |
+| `port is already allocated` | Something else on the server uses 5001, 7881 or 7882. For the first, set `RAINDROP_PORT` in the server's `.env`; the LiveKit ports are fixed in `docker-compose.yml`. |
+| The deploy stops at *checking the configuration* | `ServerCli check` found an error. Its report names the setting and what to do. Fix `raindrop.json` or the server's `.env` and deploy again. The running server was not touched. An unreachable push gateway is only a warning. |
+| The gateway answers 522 in the setup | Cloudflare reached no origin. Check the DNS record, that the reverse proxy forwards to port 5003 of the host, and that the `pushgateway` service runs. |
+| A phone gets no pushes, the app is closed | Notifications are off, there is no gateway URL, or the gateway lacks that platform's credentials. `docker compose logs server` shows the `Notifications:` line and the check's warnings; `./deploy.sh --setup` changes the answers. |
+| The new server does not come up | The script prints its log; the [startup validation report](configuration.md#startup-validation) names what is wrong. |
 | Two deploys at once | The second stops with *another deploy is already running* (where `flock` exists). |
 | The connection dropped mid-deploy | Run it again; every step is safe to repeat. |

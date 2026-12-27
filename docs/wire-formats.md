@@ -1,44 +1,57 @@
 # Wire format
 
-There is one: **protobuf over gRPC**, defined in [RaindropProto](../../RaindropProto/README.md)
-(`raindrop/v1/*.proto`). Every request, response, event and error a client sees is a protobuf message,
-carried over HTTP/2 inside TLS 1.3. There is no JSON API, and no MessagePack either; the server once
-negotiated both, and both are gone.
+Everything a client and this server exchange is protobuf over gRPC, defined in
+[RaindropProto](../../RaindropProto/README.md) (`raindrop/v1/*.proto`). This page sums up the encoding, lists
+the few places where the server handles something else, and says what is inside an encrypted message.
 
-What the encoding looks like is RaindropProto's business; its
-[conventions](../../RaindropProto/docs/conventions.md) set the rules both sides follow. In summary:
+## Contents
 
-- **UUIDs travel as canonical lower-case strings.** Device certificates and attestations sign ids as
-  text, so the exact text matters.
-- **Times are `google.protobuf.Timestamp`.** The server reads its stores' times as UTC (`Wire.Time`).
-- **Opaque crypto blobs are `bytes`.** That covers MLS messages, certificates, signatures, sealed roots and vaults and
-  ciphertext hashes. The server stores and relays them without parsing them, apart from the MLS
-  cleartext framing it does read ([E2EE](e2ee.md)).
-- **Open sets stay strings, closed sets are enums.**
-  - Strings: permissions, channel types, voice leave reasons, transport names, capabilities and
-    plugin event types. A plugin or a newer build can extend these, and a client ignores what it does
-    not know.
-  - Enums: presence, user state, role kind, attachment kind and upload state. Each has an
-    `*_UNSPECIFIED = 0` that an unknown value decodes to.
-- **Errors are statuses, not bodies.** See [gRPC services](grpc-services.md#errors).
-- **Events are one `oneof`.** See [Events](events.md).
+- [Protobuf over gRPC](#protobuf-over-grpc)
+- [What is not protobuf, and why](#what-is-not-protobuf-and-why)
+- [Inside an encrypted message](#inside-an-encrypted-message)
+
+## Protobuf over gRPC
+
+Every request, response, event and error a client sees is a protobuf message, carried over HTTP/2 inside
+TLS 1.3. The server once also negotiated JSON and MessagePack. Both are gone.
+
+RaindropProto's [conventions](../../RaindropProto/docs/conventions.md) set the rules both sides follow. In
+short:
+
+- **UUIDs** travel as canonical lower-case strings. Device certificates and attestations sign ids as text, so
+  the exact text matters.
+- **Times** are `google.protobuf.Timestamp`. The server reads its stores' times as UTC (`Wire.Time`).
+- **Opaque crypto blobs** are `bytes`: MLS messages, certificates, signatures, sealed roots and vaults, and
+  ciphertext hashes. The server stores and relays most of them unread. It does parse device certificates, to
+  verify them, and the cleartext framing of MLS messages ([E2EE](e2ee.md)).
+- **Open sets** are strings: permissions, channel types, voice leave reasons, transport names, capabilities
+  and plugin event types. A plugin or a newer build can extend these, and a client ignores what it does not
+  know.
+- **Closed sets** are enums: presence, user state, role kind, attachment kind, upload state, screen share
+  kind, report status, removal kind, identity reset reason and push platform. Each has an `*_UNSPECIFIED = 0`,
+  and a client treats a value it does not know as that.
+- **Errors** are gRPC statuses with details, not response bodies. See [gRPC services](grpc-services.md#errors).
+- **Events** are one `oneof`. See [Events](events.md).
 
 ## What is not protobuf, and why
 
-Three things outside the client protocol are not protobuf. Each is fixed by a format someone else owns:
+Three things the server handles are not Raindrop's protobuf. Each is fixed by a format someone else owns:
 
 | What | Encoding | Why |
 |---|---|---|
-| Voice signalling relay (`/api/channels/voice/signal`) | LiveKit's WebSocket protocol, protobuf inside | LiveKit's client SDK speaks it; Raindrop forwards it, pointing loopback ICE candidates at the address the client used ([Voice](voice.md#finding-livekits-address)) |
-| Twirp **errors** from the LiveKit sidecar | JSON `{"code","msg"}` | the Twirp spec writes errors as JSON whatever the request was; requests and answers are binary protobuf |
-| LiveKit access tokens | JWT (base64url JSON) | that is what a JWT is |
+| Voice signalling relay (`/api/channels/voice/signal`) | LiveKit's WebSocket protocol, with LiveKit's protobuf inside | LiveKit's client SDK speaks it. Raindrop forwards it, pointing loopback ICE candidates at the address the client used ([Voice](voice.md#finding-livekits-address)) |
+| Twirp errors from the LiveKit sidecar | JSON `{"code","msg"}` | The Twirp spec writes errors as JSON whatever the request was. Requests and answers are binary protobuf |
+| LiveKit access tokens | JWT (base64url JSON) | That is what a JWT is |
 
-`raindrop.json`, the owner's configuration file, is JSON too, but it is a file on disk, not traffic.
+Three more uses of JSON are outside the client protocol. `raindrop.json`, the owner's configuration, is a file
+on disk. The [owner dashboard](dashboard.md) has JSON routes on a port of its own. The server also talks to a
+[push gateway](push-gateway.md) in JSON.
 
 ## Inside an encrypted message
 
-The plaintext of an end-to-end encrypted message is the client's business; the server never sees it.
-It is protobuf as well: RaindropProto's `payload.proto`, `MessagePayload`, behind a `0x02` version byte.
-Older clients wrote MessagePack, and clients still read that. Neither changes anything here: the
-server stores the MLS ciphertext around it and checks attestations, whose bytes are built from fields,
-not from this encoding ([Messages](messages.md)).
+The server never sees the plaintext of an end-to-end encrypted message. Only clients read and write it. It is
+protobuf as well: `MessagePayload` from RaindropProto's `payload.proto`, behind a `0x02` version byte. Older
+clients wrote MessagePack, and clients still read that.
+
+Neither affects the server. It stores the MLS ciphertext around the payload and checks attestations, whose
+bytes are built from fields and not from this encoding ([Messages](messages.md)).

@@ -1,126 +1,186 @@
 # Architecture overview
 
+This page describes how RaindropServer is put together: the projects in the solution, the folders of the
+library, what happens at startup and shutdown, and how the server relates to the other Raindrop repositories.
+
+## Contents
+
+- [Solution layout](#solution-layout)
+- [The decentralisation principle](#the-decentralisation-principle)
+- [Where the rules live](#where-the-rules-live)
+- [Library folder structure](#library-folder-structure)
+- [Running the server](#running-the-server)
+  - [Startup sequence](#startup-sequence)
+  - [Shutdown](#shutdown)
+- [Where the other three projects fit](#where-the-other-three-projects-fit)
+
 ## Solution layout
 
-RaindropServer is a `.sln` of eleven projects, all targeting `net10.0`, built next to a sibling checkout of
-[RaindropProto](../../RaindropProto/README.md), which holds the wire protocol:
+RaindropServer is a `.sln` of eleven projects, all targeting `net10.0`. It is built next to a sibling checkout
+of [RaindropProto](../../RaindropProto/README.md), which holds the wire protocol.
 
 | Project | Role |
 |---|---|
-| [`RaindropServer/`](../RaindropServer/) | The library. Hosts an ASP.NET Core app on a background thread, and owns the domain layer: users, sessions, the member roster and presence, roles and permissions, channels and their messages, events, and the database abstraction. **It knows no transport**: no gRPC, no protobuf, and no package for either. |
-| [`RaindropServer.Grpc/`](../RaindropServer.Grpc/) | The transport. Compiles `../RaindropProto/raindrop/v1/*.proto`, implements every `raindrop.v1` service as a thin layer over the library, and holds the interceptor (sessions, error statuses) and the event stream. See [gRPC services](grpc-services.md). |
-| [`RaindropServer.Data.Sqlite/`](../RaindropServer.Data.Sqlite/) | Database module: SQLite driver. |
-| [`RaindropServer.Data.Postgres/`](../RaindropServer.Data.Postgres/) | Database module: PostgreSQL driver. |
-| [`RaindropServer.Data.SqlServer/`](../RaindropServer.Data.SqlServer/) | Database module: SQL Server driver. |
-| [`RaindropServer.Voice.LiveKit/`](../RaindropServer.Voice.LiveKit/) | Media module: carries voice calls on a LiveKit sidecar — tokens, the room API (binary Twirp, over LiveKit's RoomService messages vendored in `Protos/`), and the signalling relay. Idle unless `voice.provider` names it. See [Voice](voice.md). |
-| [`RaindropServer.Dashboard/`](../RaindropServer.Dashboard/) | The owner's web dashboard, on a port of its own: status, resource use, the machine or container, clients and accounts, account recovery. Its own sign-in; never reachable on the client port. Idle unless `dashboard.enabled`. See [Owner dashboard](dashboard.md). |
-| [`ServerCli/`](../ServerCli/) | The executable everyone runs. Reads `raindrop.json`, enables one database module, registers the domain and the gRPC transport, starts the server, and hosts the owner's console. `ServerCli probe <url>` asks a running server for its handshake instead. |
-| [`PushGateway/`](../PushGateway/) | A small, stateless service on the **server owner's own domain**, named in the server's setup: it holds the APNs and FCM credentials of the app the owner's members install and forwards the encrypted pushes the server sends it. Knows nothing of the library. See [Push gateway](push-gateway.md). |
-| [`PushGateway.Tests/`](../PushGateway.Tests/) | xUnit tests for the gateway, hosting it in memory with fake APNs and FCM handlers. |
-| [`RaindropServer.Tests/`](../RaindropServer.Tests/) | xUnit tests for the library and the CLI's wiring — services, stores, configuration, attachments, identity and MLS framing — and, in `GrpcTests.cs`, the whole server in memory called through a real gRPC client. Runs on SQLite, so it needs no database server. See [CI & releases](ci-and-releases.md). |
+| [`RaindropServer/`](../RaindropServer/) | The library: the domain and the host. It knows no transport |
+| [`RaindropServer.Grpc/`](../RaindropServer.Grpc/) | The transport: every `raindrop.v1` service |
+| [`RaindropServer.Data.Sqlite/`](../RaindropServer.Data.Sqlite/) | Database module: the SQLite driver |
+| [`RaindropServer.Data.Postgres/`](../RaindropServer.Data.Postgres/) | Database module: the PostgreSQL driver |
+| [`RaindropServer.Data.SqlServer/`](../RaindropServer.Data.SqlServer/) | Database module: the SQL Server driver |
+| [`RaindropServer.Voice.LiveKit/`](../RaindropServer.Voice.LiveKit/) | Media module: carries voice calls on a LiveKit sidecar |
+| [`RaindropServer.Dashboard/`](../RaindropServer.Dashboard/) | The owner's web dashboard, on a port of its own |
+| [`ServerCli/`](../ServerCli/) | The executable everyone runs |
+| [`PushGateway/`](../PushGateway/) | A separate small service that forwards pushes to phones |
+| [`RaindropServer.Tests/`](../RaindropServer.Tests/) | xUnit tests for the server |
+| [`PushGateway.Tests/`](../PushGateway.Tests/) | xUnit tests for the gateway, hosting it in memory with fake APNs and FCM handlers |
 
-Each database module is a separate assembly holding one `IDatabaseDriver` implementation and the
-client library for that database — see [Database modules](database-modules.md).
+**The library** hosts an ASP.NET Core app on a background thread. It owns the domain layer: users, sessions, the
+member roster and presence, roles and permissions, channels and their messages, notifications, events, and the
+database abstraction. It has no gRPC or protobuf in it, and no package for either.
+
+**The transport** compiles `../RaindropProto/raindrop/v1/*.proto` and implements every service as a thin layer
+over the library. It also holds the interceptor (sessions, rate limits, error statuses) and the event stream.
+See [gRPC services](grpc-services.md).
+
+**Each database module** is a separate assembly holding one `IDatabaseDriver` implementation and the client
+library for that database. See [Database modules](database-modules.md).
+
+**The media module** holds the LiveKit tokens, the room API (binary Twirp, over LiveKit's RoomService messages
+vendored in `Protos/`) and the signalling relay. It is idle unless `voice.provider` names it. See
+[Voice](voice.md).
+
+**The dashboard** shows status, resource use, the machine or container, clients and accounts. The owner can also
+recover an account, manage roles, remove members, make invites and review reported messages there. It has its own
+sign-in, is never reachable on the client port, and is idle unless `dashboard.enabled`. See
+[Owner dashboard](dashboard.md).
+
+**`ServerCli`** reads `raindrop.json`, enables one database module, registers the domain and the gRPC transport,
+starts the server, and hosts the owner's console. It has three commands that do something else and exit:
+
+- `ServerCli probe <url>` asks a running server for its handshake.
+- `ServerCli check` validates the configuration and runs the startup checks.
+- `ServerCli migrate --script` prints the pending schema migrations as SQL.
+
+**`PushGateway`** is a small, stateless service on the server owner's own domain, named in the server's setup.
+It holds the APNs and FCM credentials of the app the owner's members install, and forwards the encrypted pushes
+the server sends it. It does not reference the library. See [Push gateway](push-gateway.md).
+
+**The server tests** cover the library and the CLI's wiring (services, stores, configuration, attachments,
+identity and MLS framing). In `GrpcTests.cs` and others they also run the whole server in memory, called through
+a real gRPC client. They run on SQLite, so they need no database server. With `RAINDROP_TEST_POSTGRES` or
+`RAINDROP_TEST_SQLSERVER` set, the store tests also run on PostgreSQL and SQL Server, as they do in CI. See
+[CI & releases](ci-and-releases.md).
 
 ## The decentralisation principle
 
-Raindrop is decentralised: every server is independent, and a client holds a **separate GUID per
-server**. Nothing in the codebase may assume another server exists — there is no cross-server
-directory, no federation, no shared identity.
+Every Raindrop server is independent, and a client holds a separate GUID per server. Nothing in the codebase may
+assume another server exists. There is no cross-server directory, no federation and no shared identity.
 
-Every server starts out identical because every owner runs the same CLI. What makes one server
-different from another is its address, its users, and implicitly its database and its plugins.
+Every server starts out identical, because every owner runs the same CLI. What makes one server different from
+another is its address, its users, and implicitly its database and its plugins.
 
-The protocol every server speaks is not in this repository at all. It is in RaindropProto, shared with
-the client, so the two can never disagree about a field. The library holds every rule;
-`RaindropServer.Grpc` only translates between that protocol and the library's own records.
+## Where the rules live
+
+The protocol every server speaks is not in this repository. It is in RaindropProto, shared with the client, so
+the two cannot disagree about a field. The library holds every rule, and `RaindropServer.Grpc` only translates
+between that protocol and the library's own records.
 
 ## Library folder structure
 
 ```
 RaindropServer/
-  ApiException.cs                 — the exception every refusal is thrown as (a kind and a code)
-  IRouteContributor.cs            — how a transport or module maps its routes onto ServerHost
-  ServerHost.cs / ServerHostOptions.cs / ServerIdentity.cs
-  ServiceCollectionExtensions.cs  — AddRaindropServer and friends (DI wiring)
-  Attachments/                    — encrypted files: uploads, storage, policy, cleanup, previews
-  Channels/                       — channel domain shared by every channel type
-    Text/                         — text-channel-specific domain (messages, reports)
-    Voice/                        — voice-channel-specific domain (calls, IVoiceTransport, reconciliation,
-                                    VoiceSignalRoutes: the relay route)
-  Configuration/                  — IStartupCheck, the configuration report, option names
-  Data/                           — IDatabaseDriver contract, registry, Relational* store family
-  E2ee/                           — devices, certificates, the pairing relay, the MLS delivery service
-  Events/                         — IEventPublisher, the connection registry, IEventEncoder,
-                                    IServerEventHandler (push); no transport
-  Members/                        — the roster and presence (online while a visible event stream is open)
-  Notifications/                  — read markers, mutes, push targets, the push dispatcher and gateway client
-  Roles/                          — permissions and role management
-  Security/                       — TLS certificates, the server identity key, Ed25519 signatures, file permissions, the caller address
-  Users/                          — accounts, sessions, erasure listeners, retention cleanup
+  ApiException.cs                 the exception every refusal is thrown as (a kind and a code)
+  IRouteContributor.cs            how a transport or module maps its routes onto ServerHost
+  ServerHost.cs / ServerHostOptions.cs / ServerListener.cs
+  ServerIdentity.cs / ServerBuildInfo.cs
+  ServiceCollectionExtensions.cs  AddRaindropServer and friends (DI wiring)
+  Attachments/                    encrypted files: uploads, storage, policy, cleanup, previews
+  Channels/                       channel domain shared by every channel type, categories, direct channels
+    Text/                         text channels: messages, updates, pins, typing, disappearing messages,
+                                  reports
+    Voice/                        voice channels: calls, IVoiceTransport, reconciliation, and
+                                  VoiceSignalRoutes, the relay route
+  Configuration/                  IStartupCheck, the configuration report, option names
+  Data/                           IDatabaseDriver contract, registry
+    Migrations/                   the numbered schema migrations
+    Relational/                   the Relational* store family
+  E2ee/                           devices, certificates, sign-in with a device key, the identity vault,
+                                  recovery, the pairing relay, the MLS delivery service
+  Events/                         IEventPublisher, the connection registry, IEventEncoder,
+                                  IServerEventHandler (push); no transport
+  Members/                        the roster, presence (online while a visible event stream is open),
+                                  profiles, kicks, bans and invites
+  Notifications/                  read markers, mutes, push targets, the push dispatcher and gateway client
+  Roles/                          permissions and role management
+  Security/                       TLS certificates, the server identity key, Ed25519 signatures, TOTP,
+                                  file permissions, rate limits, the caller address
+  Users/                          accounts, sessions, erasure listeners, retention cleanup
 ```
 
-`RaindropServer.Grpc/` is laid out as `Services/` (one class per `raindrop.v1` service), `Mapping/`
-(records ⇄ protobuf), `Events/` (`ProtobufEventEncoder`, `GrpcEventConnection`) and `RaindropInterceptor`.
+`RaindropServer.Grpc/` is laid out as `Services/` (one class per `raindrop.v1` service), `Mapping/` (records ⇄
+protobuf), `Events/` (`ProtobufEventEncoder`, `GrpcEventConnection`), `RaindropInterceptor` and
+`RateLimitPolicies`.
 
-## Startup sequence
+## Running the server
 
-`ServerCli/Program.cs` wires everything up in a fixed order, each step reporting its own errors as a
-one-line message rather than a stack trace (the failures here are server-owner typos — a bad
-permission name, an unreachable database, a missing certificate — not bugs):
+### Startup sequence
 
-1. **Load configuration** — `ServerConfig.Load()` reads `raindrop.json` next to the executable, then
-   applies `RAINDROP_*` environment variable overrides. See [Configuration](configuration.md).
-2. **Configure services** — when `voice.provider` is `livekit`, `AddRaindropLiveKit(...)` registers
-   the media transport first (the voice subsystem only fills one in when none is registered); then
-   `AddRaindropServer(...)` registers the domain (users, roles, channels, voice, E2EE, events), and
-   `AddRaindropGrpc()` the transport that serves it.
-3. **Enable the database and create missing tables** — `AddRaindropDatabase(...)` then
-   `InitializeRaindropDatabaseAsync()`, done *before* the server starts listening so the first call
-   can never arrive without a schema, and so the two built-in roles exist before anyone can register.
-   This is also where pending [permission rollouts](roles-and-permissions.md#permission-rollouts) are
-   applied.
-4. **Load or generate the TLS certificate** — see [Transport security](transport-security.md). When
-   `dashboard.enabled`, `AddRaindropDashboard(...)` registers the [owner dashboard](dashboard.md) and its
-   listener is added to `ServerHostOptions.Listeners`, so the host opens its port too.
-5. **Start the server on a background thread** — `ServerHost.Start(services, hostOptions)` runs
-   ASP.NET Core inside `Task.Run`, keeping the calling thread free for the console loop below.
-6. **Run the owner's console** on the main thread — see [Configuration](configuration.md#the-owner-console)
-   for the available commands. With no TTY attached (a container without one), the process instead
-   waits for `SIGINT`/`SIGTERM`.
+`ServerCli/Program.cs` wires everything up in a fixed order. Failures here are mostly an owner's typos: a bad
+permission name, an unreachable database, a missing certificate. So each step reports its errors as short
+messages and not as a stack trace.
 
-`ServerHost` is `IAsyncDisposable` and exposes `Services`, so the console (and anything else run
-alongside it) acts through the exact same service instances the gRPC services use, rather than writing
-behind the running server's back.
+1. **Load and validate the configuration.** `ServerConfig.Load()` reads `raindrop.json` next to the executable
+   and applies the `RAINDROP_*` environment variables. Everything wrong is reported at once. See
+   [Configuration](configuration.md).
+2. **Configure services.** When `voice.provider` is `livekit`, `AddRaindropLiveKit(...)` registers the media
+   transport first, because the voice subsystem only fills one in when none is registered. Then
+   `AddRaindropServer(...)` registers the domain and `AddRaindropGrpc()` the transport that serves it.
+3. **Enable the database and create missing tables.** `AddRaindropDatabase(...)`, then
+   `InitializeRaindropDatabaseAsync()`, which also applies pending
+   [schema migrations](database-modules.md#schema-migrations), seeds the two built-in roles and applies pending
+   [permission rollouts](roles-and-permissions.md#permission-rollouts). This is done before the server listens,
+   so the first call can never arrive without a schema, and the roles exist before anyone can register.
+4. **Load or generate the TLS certificate and the server identity key.** See
+   [Transport security](transport-security.md). When `dashboard.enabled` is set, `AddRaindropDashboard(...)`
+   registers the [owner dashboard](dashboard.md) here, and its listener is added to
+   `ServerHostOptions.Listeners` so the host opens its port too. The real `ServerIdentity`, with the
+   capabilities this server advertises, is registered last.
+5. **Run the startup checks.** `ServerHostOptions.Validate` looks at the addresses and the certificate, and
+   `RunRaindropStartupChecksAsync` runs what only asking can answer, such as whether LiveKit accepts this
+   server's key.
+6. **Start the server on a background thread.** `ServerHost.Start(services, hostOptions)` runs ASP.NET Core
+   inside `Task.Run`, and the CLI waits until the port is bound.
+7. **Run the owner's console** on the main thread. See [Configuration](configuration.md#the-owner-console) for
+   the commands. With no console attached (a container without a TTY), the process waits for `SIGINT` or
+   `SIGTERM`.
 
-## Shutdown
+`ServerHost` is `IAsyncDisposable` and exposes `Services`. The console, and anything else run alongside it, acts
+through the same service instances the gRPC services use and does not write behind the running server's back.
 
-Shutdown is bounded by `ServerHostOptions.ShutdownTimeout` — five seconds by default, rather than the
-ASP.NET Core host's usual thirty. This matters for Docker: `docker stop` gives a container ten seconds
-to exit before sending `SIGKILL`, and a server that took the full thirty seconds to drain a connection
-would be killed mid-shutdown, never completing it gracefully at all.
+[gRPC services & DI wiring](grpc-services.md#di-registration-surface) describes what each `AddRaindrop…` method
+registers.
 
-On the way down, `VoiceMaintenanceService` ends every voice call (best-effort, within three seconds of
-that budget), and at startup it ends any call a previous process left running on the media server —
-every session died with that process, so nothing in those calls can be adopted.
+### Shutdown
 
-## Where the other two projects fit
+Shutdown is bounded by `ServerHostOptions.ShutdownTimeout`, five seconds by default where the ASP.NET Core host
+usually takes up to thirty. This matters for Docker. `docker stop` gives a container ten seconds to exit before
+it sends `SIGKILL`, so a server that took the full thirty seconds to drain a connection would be killed before
+it finished shutting down.
 
-This server is one of three repositories (see the [docs index](README.md#the-three-raindrop-projects)).
-Its relationship to them is narrow and deliberate:
+On the way down, `VoiceMaintenanceService` ends every voice call, best-effort and within three seconds of that
+budget. At startup it ends any call a previous process left running on the media server. Every session died with
+that process, so nothing in those calls can be adopted.
 
-- **[RaindropCrypto](../../RaindropCrypto/docs/architecture-overview.md)** is never referenced by this
-  solution. There is no Rust in the build, no crypto library to link. What the two share is a set of
-  byte formats ([wire contracts](../../RaindropCrypto/docs/wire-contracts.md)) that this server parses
-  only as far as it must — a device certificate to verify, an `MLSMessage` wrapper to frame-check
-  (`E2ee/MlsFraming.cs`) — and never decrypts.
-- **[RaindropProto](../../RaindropProto/README.md)** is the protocol, compiled by `RaindropServer.Grpc`
-  on every build. A change to a request or response is a change there, regenerated by both sides.
-- **[RaindropClient](../../RaindropClient/docs/network-layer.md)** is the only client. It generates Dart
-  from the same protos, so the two cannot disagree about a field, but they can disagree about meaning:
-  a change in behaviour here means a matching change there, and in both docs folders.
+## Where the other three projects fit
 
-## Wiring reference
+This server is one of four repositories (see the [docs index](README.md#the-four-raindrop-projects)).
 
-See [gRPC services & DI wiring](grpc-services.md) for the full breakdown of `AddRaindropServer`, `AddRaindropGrpc`,
-`AddRaindropRoles`, `AddRaindropChannels`, `AddRaindropDatabase` and `InitializeRaindropDatabaseAsync`.
+- **[RaindropProto](../../RaindropProto/README.md)** is the protocol, compiled by `RaindropServer.Grpc` on every
+  build. A change to a request or response is a change there, regenerated by both sides.
+- **[RaindropCrypto](../../RaindropCrypto/docs/architecture-overview.md)** is never referenced by this solution.
+  There is no Rust in the build and no crypto library to link. What the two share is a set of byte formats
+  ([wire contracts](../../RaindropCrypto/docs/wire-contracts.md)) that this server parses only as far as it must.
+  It verifies device certificates and frame-checks `MLSMessage` wrappers (`E2ee/MlsFraming.cs`), and it never
+  decrypts.
+- **[RaindropClient](../../RaindropClient/docs/network-layer.md)** is the only client. It generates Dart from the
+  same protos, so the two cannot disagree about a field, but they can disagree about meaning. A change in
+  behaviour here means a matching change there, and in both docs folders.

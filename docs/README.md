@@ -1,99 +1,223 @@
 # RaindropServer documentation
 
-RaindropServer is the self-hosted backend for Raindrop, a decentralised chat platform: every server
-is an independent, owner-run instance with its own users, channels and database — there is no central
-directory and no assumption that another server exists anywhere.
+RaindropServer is the self-hosted backend for Raindrop, a decentralised chat platform. Every server is an
+independent instance run by its owner, with its own users, channels and database. There is no central
+directory, and nothing assumes another server exists.
 
-This wiki documents the feature set as it stands today. Each file covers one area of the system; start
-with [Architecture overview](architecture-overview.md) if you're new to the codebase, and
-[Roadmap](roadmap.md) for what is and is not built yet.
+These pages describe the server as it is today, one area per page. If you are new to the code, start with the
+[Architecture overview](architecture-overview.md). The [Roadmap](roadmap.md) says what is and is not built.
 
-## The three Raindrop projects
+## The four Raindrop projects
 
 Raindrop is four repositories, checked out side by side in one folder:
 
 | Project | What it is | Its docs |
 |---|---|---|
-| **RaindropServer** (this one) | The self-hosted backend: ASP.NET Core, one owner-run instance per server | you are here |
-| [RaindropProto](../../RaindropProto/README.md) | The wire protocol: every gRPC service and protobuf message a client and a server exchange. This server compiles it on every build | [docs](../../RaindropProto/docs/README.md) |
-| [RaindropCrypto](../../RaindropCrypto/docs/README.md) | The end-to-end encryption core: Rust, MLS (RFC 9420) over OpenMLS. Runs only on clients — **this server never links it and never holds a private key** | [docs](../../RaindropCrypto/docs/README.md) |
-| [RaindropClient](../../RaindropClient/docs/README.md) | The Flutter app for macOS, Windows, Linux, iOS and Android; compiles RaindropCrypto into itself | [docs](../../RaindropClient/docs/README.md) |
+| **RaindropServer** (this one) | The self-hosted backend: ASP.NET Core, one instance per server, run by its owner | You are here |
+| [RaindropClient](../../RaindropClient/README.md) | The Flutter app for macOS, Windows, Linux, iOS and Android. It compiles RaindropCrypto into itself | [Client docs](../../RaindropClient/docs/README.md) |
+| [RaindropCrypto](../../RaindropCrypto/README.md) | The end-to-end encryption core: Rust, MLS (RFC 9420) over OpenMLS. It runs only on clients. This server never links it and never holds a private key | [Crypto docs](../../RaindropCrypto/docs/README.md) |
+| [RaindropProto](../../RaindropProto/README.md) | The wire protocol: every gRPC service and protobuf message a client and a server exchange. This server compiles it on every build | [Proto docs](../../RaindropProto/docs/README.md) |
 
-The server's part in encryption is to carry bytes it cannot read: it stores ciphertext, runs the MLS
-delivery service, and relays pairing blobs. The formats it has to agree with the core on are listed in
-[RaindropCrypto's wire contracts](../../RaindropCrypto/docs/wire-contracts.md); the server side of the
-same formats is [E2EE](e2ee.md).
+The server's part in encryption is to carry bytes it cannot read. It stores ciphertext, runs the MLS delivery
+service and relays pairing blobs. The formats it has to agree on with the core are in
+[RaindropCrypto's wire contracts](../../RaindropCrypto/docs/wire-contracts.md), and the server's side of them is
+in [End-to-end encryption](e2ee.md).
 
 ## Contents
 
-| Doc | Covers |
-|---|---|
-| [Architecture overview](architecture-overview.md) | Solution layout, the eleven projects, how they depend on each other |
-| [gRPC services & DI wiring](grpc-services.md) | The `raindrop.v1` services, authentication, how errors arrive, `IRouteContributor`, `AddRaindropServer`/`AddRaindropGrpc` and friends |
-| [Wire format](wire-formats.md) | Protobuf over gRPC, and the three things that are not |
-| [Transport security](transport-security.md) | TLS, self-signed certificates, fingerprint pinning |
-| [End-to-end encryption](e2ee.md) | Identity keys, devices, session binding, the identity vault, authenticator and pairing relay, and the MLS delivery service (groups, commits, key packages, Welcomes) — the server side of E2EE |
-| [Users](users.md) | Device-key sign-in (which registers), sessions, leaving and returning, erasure, User API |
-| [Members](members.md) | The roster and presence, Member API |
-| [Roles & permissions](roles-and-permissions.md) | The permission model, storage by name, built-in roles, who may change what, Role API |
-| [Channels](channels.md) | Channel types, `IChannelModule`, names, permissions, Channel API |
-| [Messages](messages.md) | Text messages, history paging, deletion/tombstones, Message API |
-| [Attachments](attachments.md) | End-to-end encrypted files in messages: streamed, resumable uploads, what the owner's size and type rules are enforced on, storage, cleanup, previews, Attachment API |
-| [Voice](voice.md) | Voice channels: group calls on a LiveKit sidecar, mute/deafen, mute for everyone, camera video, screen sharing, the signalling relay, Voice API |
-| [Notifications](notifications.md) | Unread state and mutes kept per account on each server, synced to every device, and the encrypted pushes to phones with no open stream |
-| [Push gateway](push-gateway.md) | `PushGateway`, the small service on the owner's own domain that forwards a server's pushes to APNs and FCM: why it exists, its HTTP API, configuration and rate limits |
-| [Events (push)](events.md) | The bidirectional `EventService.Connect` stream, heartbeats, every event, how a stream ends, and the publisher/transport/handler seams plugins build on |
-| [Database modules](database-modules.md) | `IDatabaseDriver`, the relational store family, schema, adding a driver |
-| [Configuration](configuration.md) | `raindrop.json`, environment variables, the owner console |
-| [Owner dashboard](dashboard.md) | The owner's web page on its own port: server status and resource use, the machine or Docker container, connected clients and accounts, recovering a member's account; who can reach it and how it signs in |
-| [Local development & Docker](local-development-and-docker.md) | Running the whole stack (server, database, LiveKit) with Docker Compose, developing against Postgres/SQL Server locally, the Docker image |
-| [Deploying to a server](deployment.md) | `deploy.sh`: putting the server on a Docker host over SSH — what a deploy does and refuses, the layout on the server, first deploy, rolling back, backups |
-| [CI & releases](ci-and-releases.md) | The GitHub Actions workflows: build/test on `main` and `internal`, self-contained packages on a release or beta tag |
-| [Roadmap](roadmap.md) | Everything implemented today, everything that is not, and what is deliberately not planned |
+### Getting started
+
+- [Architecture overview](architecture-overview.md): the eleven projects of the solution, how they depend on
+  each other, and what happens at startup and shutdown.
+  - [Solution layout](architecture-overview.md#solution-layout)
+  - [Running the server](architecture-overview.md#running-the-server)
+- [Local development & Docker](local-development-and-docker.md): running the server from source, or the whole
+  stack with a database and LiveKit in Docker Compose.
+  - [Running the CLI directly](local-development-and-docker.md#running-the-cli-directly)
+  - [Tests](local-development-and-docker.md#tests)
+  - [Running the whole stack with Docker Compose](local-development-and-docker.md#running-the-whole-stack-with-docker-compose)
+  - [Local databases via Docker](local-development-and-docker.md#local-databases-via-docker)
+  - [Building the Docker image](local-development-and-docker.md#building-the-docker-image)
+- [Configuration](configuration.md): every setting, what is checked before the server listens, and the owner's
+  console.
+  - [`raindrop.json` reference](configuration.md#raindropjson-reference)
+  - [Environment variable overrides](configuration.md#environment-variable-overrides)
+  - [Startup validation](configuration.md#startup-validation)
+  - [The owner console](configuration.md#the-owner-console)
+
+### Running a server
+
+- [Deploying to a server](deployment.md): putting the server on a Docker host over SSH with `deploy.sh`.
+  - [What a deploy does](deployment.md#what-a-deploy-does), and [what is refused](deployment.md#what-is-refused)
+  - [Layout on the server](deployment.md#layout-on-the-server)
+  - [First deploy](deployment.md#first-deploy)
+  - [Rolling back](deployment.md#rolling-back)
+  - [Backups](deployment.md#backups)
+- [Owner dashboard](dashboard.md): the owner's web page on a port of its own, with status, resource use and
+  account tools.
+  - [Who can reach it](dashboard.md#who-can-reach-it)
+  - [Signing in](dashboard.md#signing-in)
+  - [Reported messages](dashboard.md#reported-messages)
+  - [Recovering an account](dashboard.md#recovering-an-account)
+- [Push gateway](push-gateway.md): `PushGateway`, the small service on the owner's own domain that forwards a server's
+  pushes to APNs and FCM.
+  - [Why it exists](push-gateway.md#why-it-exists)
+  - [HTTP API](push-gateway.md#http-api)
+  - [Rate limits](push-gateway.md#rate-limits)
+  - [Configuration](push-gateway.md#configuration)
+  - [Running it](push-gateway.md#running-it)
+- [CI & releases](ci-and-releases.md): the GitHub Actions workflows that build and test `main` and `internal`, and
+  package a release or beta tag.
+  - [`ci.yml`](ci-and-releases.md#ciyml-build-and-test)
+  - [`release.yml`](ci-and-releases.md#releaseyml-package-and-publish)
+  - [Betas](ci-and-releases.md#betas)
+
+### Accounts and access
+
+- [Users](users.md): how an account is created, signed in to, left and erased.
+  - [Lifecycle](users.md#lifecycle)
+  - [Signing in with a device key](users.md#signing-in-with-a-device-key), which also registers
+  - [User API](users.md#user-api)
+- [Members](members.md): the roster, presence, removing and inviting people, and member profiles.
+  - [Presence](members.md#presence-is-derived-never-stored)
+  - [Kick and ban](members.md#removing-members-kick-and-ban)
+  - [Invites](members.md#invites)
+  - [Profiles](members.md#profiles)
+  - [Member API](members.md#member-api)
+- [Roles & permissions](roles-and-permissions.md): what members may do on a server, and who decides it.
+  - [The list of permissions](roles-and-permissions.md#the-list)
+  - [Storage](roles-and-permissions.md#storage), by name
+  - [The two built-in roles](roles-and-permissions.md#the-two-built-in-roles)
+  - [Who may change what](roles-and-permissions.md#who-may-change-what)
+  - [Role API](roles-and-permissions.md#role-api)
+
+### Features
+
+- [Channels](channels.md): what every channel has in common, and the direct channels between two members.
+  - [`IChannelModule`](channels.md#ichannelmodule)
+  - [Order, categories and topics](channels.md#order-categories-and-topics)
+  - [Direct messages](channels.md#direct-messages)
+  - [Permissions](channels.md#permissions)
+  - [Channel API](channels.md#channel-api)
+- [Messages](messages.md): how text messages are sent, stored, paged, changed, reported and deleted.
+  - [Reporting an encrypted message](messages.md#reporting-an-encrypted-message)
+  - [Edits, reactions and replies](messages.md#edits-reactions-and-replies)
+  - [Pinned messages](messages.md#pinned-messages)
+  - [Disappearing messages](messages.md#disappearing-messages)
+  - [Deletion](messages.md#deletion-is-a-tombstone)
+  - [History paging](messages.md#history-paging)
+  - [Message API](messages.md#message-api)
+- [Attachments](attachments.md): encrypted files in messages, with streamed, resumable uploads.
+  - [What the server can enforce](attachments.md#what-the-server-can-enforce) of the owner's size and type rules
+  - [Lifecycle](attachments.md#lifecycle), from upload to cleanup
+  - [Storage](attachments.md#storage)
+  - [Attachment API](attachments.md#attachment-api)
+- [Voice channels](voice.md): group calls on a LiveKit sidecar, with mute, deafen, camera video and screen sharing.
+  - [Permissions](voice.md#permissions), including muting a member for everyone
+  - [Camera video](voice.md#camera-video)
+  - [Screen sharing](voice.md#screen-sharing)
+  - [The signalling relay](voice.md#the-signalling-relay)
+  - [End-to-end encrypted calls](voice.md#end-to-end-encrypted-calls)
+  - [Voice API](voice.md#voice-api)
+  - [Running LiveKit](voice.md#running-livekit)
+- [Notifications](notifications.md): unread state and mutes kept per account and synced to its devices, and
+  encrypted pushes to phones with no open stream.
+  - [The owner's switch](notifications.md#the-owners-switch)
+  - [Read markers](notifications.md#read-markers)
+  - [Mutes](notifications.md#mutes)
+  - [Phone pushes](notifications.md#phone-pushes)
+
+### Security
+
+- [Transport security](transport-security.md): TLS, self-signed certificates, and the fingerprint and identity key
+  clients pin.
+  - [TLS everywhere](transport-security.md#tls-everywhere)
+  - [Certificates and pinning](transport-security.md#certificates-and-pinning)
+  - [What TLS does not cover](transport-security.md#what-tls-does-not-cover)
+- [End-to-end encryption](e2ee.md): the server's side of identities, devices, session binding and the MLS delivery
+  service.
+  - [What is encrypted](e2ee.md#what-is-encrypted), and [what stays visible](e2ee.md#what-stays-visible-to-the-server)
+  - [Identity vault, authenticator and pairing](e2ee.md#identity-vault-authenticator-and-pairing)
+  - [Getting back into an account](e2ee.md#getting-back-into-an-account)
+  - [Replacing the identity](e2ee.md#replacing-the-identity)
+  - [The delivery service](e2ee.md#the-delivery-service): groups, commits, key packages and Welcomes
+  - [Recovering a broken group](e2ee.md#recovering-a-broken-group)
+
+### Protocol and internals
+
+- [gRPC services & DI wiring](grpc-services.md): the `raindrop.v1` services, how a call is authenticated, refused and
+  limited, and the methods that register it all.
+  - [The services](grpc-services.md#the-services)
+  - [Authentication](grpc-services.md#authentication)
+  - [Errors](grpc-services.md#errors)
+  - [Rate limits](grpc-services.md#rate-limits)
+  - [`IRouteContributor`](grpc-services.md#iroutecontributor)
+  - [DI registration surface](grpc-services.md#di-registration-surface), with `AddRaindropServer` and
+    `AddRaindropGrpc`
+- [Wire format](wire-formats.md): protobuf over gRPC, and the [three things that are
+  not](wire-formats.md#what-is-not-protobuf-and-why).
+- [Events (push)](events.md): the bidirectional `EventService.Connect` stream that tells clients about changes.
+  - [Connecting](events.md#connecting)
+  - [Every event](events.md#events)
+  - [How a stream ends](events.md#how-a-stream-ends)
+  - [Heartbeats, sessions and presence](events.md#heartbeats-sessions-and-presence)
+  - [Architecture, and the seams for plugins](events.md#architecture-and-the-seams-for-plugins)
+- [Database modules](database-modules.md): the `IDatabaseDriver` contract, the relational stores the shipped drivers
+  share, and the schema.
+  - [Adding a driver](database-modules.md#adding-a-driver)
+  - [Schema](database-modules.md#schema)
+  - [Schema migrations](database-modules.md#schema-migrations)
+
+### Status
+
+- [Roadmap](roadmap.md): what the server does today, what is missing, and what will not be built.
+  - [Implemented](roadmap.md#implemented)
+  - [Not implemented yet](roadmap.md#not-implemented-yet)
+  - [Deliberately not planned](roadmap.md#deliberately-not-planned)
 
 ## Quick facts
 
 - **Stack:** ASP.NET Core (Kestrel) hosted in-process by a plain console app, targeting `net10.0`.
-- **Databases supported today:** SQLite (default), PostgreSQL, SQL Server — each a separate,
-  independently loaded assembly.
-- **Transport:** TLS always, self-signed by default with trust-on-first-use fingerprint pinning (same
-  model as SSH host keys).
-- **API:** gRPC and protobuf only, defined in [RaindropProto](../../RaindropProto/README.md). No REST, no
-  JSON for clients. The one non-gRPC route clients use is the voice signalling relay, which carries
-  LiveKit's own protocol. The [owner dashboard](dashboard.md) is a JSON page on a port of its own that
-  clients never reach.
-- **Push:** a bidirectional gRPC stream delivers every change a member may see, as it happens; its
-  heartbeats are what presence is made of. Phones with no stream get an encrypted push through a
-  [push gateway](push-gateway.md) instead.
-- **What's implemented:** accounts, sessions, roles/permissions, text channels and messages, end-to-end
-  encrypted file attachments, voice channels (audio on a LiveKit sidecar, media end-to-end encrypted),
-  push events, notifications (unread state, mutes and phone pushes), and the full E2EE server side — identities, the vault and pairing relay, and the MLS
-  delivery service.
-- **End-to-end encryption:** working end to end. The server holds identity and device records, the
-  sealed root and vault, group state and ciphertext, and never a private key or a plaintext message. The
-  client drives each channel's MLS group through the delivery service, so text messages and call media
-  are encrypted for real today — see [E2EE](e2ee.md) and
-  [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption).
-  A server advertises `e2ee.devices.v1`, `e2ee.delivery.v1`, `e2ee.voice.v1` and `identity.replacement.v1` so a client can tell
-  what it supports.
-- **What's not implemented yet:** message editing, reactions, threads, direct messages,
-  invites/bans, per-channel permission overrides, and event replay/resume (a reconnecting client re-reads instead). The full list, with
-  the seams each one would go through, is in [Roadmap](roadmap.md).
+- **Databases:** SQLite (default), PostgreSQL and SQL Server. Each is a separate assembly, loaded independently.
+- **Transport:** TLS always. The certificate is self-signed by default, and clients trust it on first use and pin its
+  fingerprint, as SSH does with host keys.
+- **API:** gRPC and protobuf only, defined in [RaindropProto](../../RaindropProto/README.md), with no REST and no
+  JSON for clients. The one route clients use that is not gRPC is the voice signalling relay, which carries
+  LiveKit's own protocol. The [owner dashboard](dashboard.md) uses JSON on its own port, which clients never use.
+- **Push:** a bidirectional gRPC stream delivers every change a member may see, as it happens, and presence comes
+  from its heartbeats. While the owner has notifications on, phones with no stream get an encrypted push through a
+  [push gateway](push-gateway.md).
+- **Encryption:** text messages, files and call media are end-to-end encrypted. The server holds identity and
+  device records, the sealed root and vault, group state and ciphertext. It never holds a private key, and it sees
+  the text of a new message only if the owner allows plaintext messages (off by default) or a member reports one. The
+  client drives each channel's MLS group through the delivery service; see
+  [RaindropClient's messages page](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption).
+- **Capabilities:** a server names its optional features, such as `e2ee.devices.v1`, `e2ee.delivery.v1`,
+  `e2ee.voice.v1` and `identity.replacement.v1`, so a client can tell what it supports. The
+  [full list](../../RaindropProto/docs/conventions.md#capabilities) is in RaindropProto.
+- **Implemented:**
+  - accounts, sessions, roles and permissions, kicks, bans, invites and member profiles
+  - text channels, direct messages, edits, reactions, replies, pins, disappearing messages, reports and encrypted
+    files
+  - voice channels on a LiveKit sidecar, with camera video and screen sharing
+  - push events, unread state, mutes and phone pushes
+  - the server's side of end-to-end encryption: identities and their replacement, the vault, the pairing relay and
+    the MLS delivery service
+- **Not implemented yet:** threads, per-channel permission overrides, and event replay or resume (a client that
+  reconnects reads its state again). The [Roadmap](roadmap.md#not-implemented-yet) has the full list and the seams
+  each would go through.
 
-## Keeping this wiki current
+## Keeping these docs current
 
-**Update the relevant file(s) here whenever a feature changes or a new one is added** — a new
-RPC, a changed contract, a new permission, a new database driver, a new config option. Treat this
-as part of the change, not a follow-up: a docs folder that drifts from the code is worse than no docs
-folder, because it actively misleads. When a change doesn't fit any existing file, add a new one and
-link it from the table above.
+Update the page in the same change as the feature: a new RPC, a changed contract, a new permission, a new database
+driver, a new config option. Docs that no longer match the code mislead people, which is worse than having none. If a
+change fits no page, add one and link it from [Contents](#contents).
 
-**[Roadmap](roadmap.md) is part of that.** Anything that moves between implemented and not goes there
-in the same change, and a gap that crosses a project boundary is recorded in the other project's
-roadmap too ([RaindropCrypto](../../RaindropCrypto/docs/roadmap.md) ·
-[RaindropClient](../../RaindropClient/docs/roadmap.md)).
-
-If a change affects the API this server's only client speaks, it is a change to
-[RaindropProto](../../RaindropProto/docs/README.md) first; update the matching
-[RaindropClient doc](../../RaindropClient/docs/README.md) too. If it touches a crypto byte format,
-update [RaindropCrypto's wire contracts](../../RaindropCrypto/docs/wire-contracts.md) as well.
+- **Roadmap.** When something moves between implemented and not, move it in the [Roadmap](roadmap.md) in the same
+  change. A gap that crosses a project boundary also goes in the other project's roadmap
+  ([RaindropCrypto](../../RaindropCrypto/docs/roadmap.md), [RaindropClient](../../RaindropClient/docs/roadmap.md)).
+- **The API.** A change to what the client and server say is a change to
+  [RaindropProto](../../RaindropProto/docs/README.md) first. Update the matching
+  [RaindropClient page](../../RaindropClient/docs/README.md) too.
+- **Crypto formats.** If a change touches a crypto byte format, also update
+  [RaindropCrypto's wire contracts](../../RaindropCrypto/docs/wire-contracts.md).
