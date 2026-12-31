@@ -14,7 +14,7 @@ Raindrop is four repositories, checked out side by side in one folder:
 | Project | What it is | Its docs |
 |---|---|---|
 | **RaindropServer** (this one) | The self-hosted backend: ASP.NET Core, one instance per server, run by its owner | You are here |
-| [RaindropClient](../../RaindropClient/README.md) | The Flutter app for macOS, Windows, Linux, iOS and Android. It compiles RaindropCrypto into itself | [Client docs](../../RaindropClient/docs/README.md) |
+| [RaindropClient](../../RaindropClient/README.md) | The app for macOS, Windows, Linux, iOS and Android, in Rust with native UIs. It compiles RaindropCrypto into itself | [Client docs](../../RaindropClient/docs/README.md) |
 | [RaindropCrypto](../../RaindropCrypto/README.md) | The end-to-end encryption core: Rust, MLS (RFC 9420) over OpenMLS. It runs only on clients. This server never links it and never holds a private key | [Crypto docs](../../RaindropCrypto/docs/README.md) |
 | [RaindropProto](../../RaindropProto/README.md) | The wire protocol: every gRPC service and protobuf message a client and a server exchange. This server compiles it on every build | [Proto docs](../../RaindropProto/docs/README.md) |
 
@@ -191,7 +191,7 @@ in [End-to-end encryption](e2ee.md).
   device records, the sealed root and vault, group state and ciphertext. It never holds a private key, and it sees
   the text of a new message only if the owner allows plaintext messages (off by default) or a member reports one. The
   client drives each channel's MLS group through the delivery service; see
-  [RaindropClient's messages page](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption).
+  [RaindropClient's messages page](../../RaindropClient/docs/messages-chat.md#encryption).
 - **Capabilities:** a server names its optional features, such as `e2ee.devices.v1`, `e2ee.delivery.v1`,
   `e2ee.voice.v1` and `identity.replacement.v1`, so a client can tell what it supports. The
   [full list](../../RaindropProto/docs/conventions.md#capabilities) is in RaindropProto.

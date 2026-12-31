@@ -4,7 +4,7 @@ What RaindropServer does today, what it does not do yet, and what it will not do
 only. The other projects keep their own lists, and a feature usually needs all of them to be useful end to end:
 
 - [RaindropCrypto roadmap](../../RaindropCrypto/docs/roadmap.md), for the Rust end-to-end encryption core
-- [RaindropClient roadmap](../../RaindropClient/docs/roadmap.md), for the Flutter app
+- [RaindropClient roadmap](../../RaindropClient/docs/roadmap.md), for the app
 
 When something here ships, move it from [Not implemented yet](#not-implemented-yet) into
 [Implemented](#implemented) in the same change that ships it, and update the page it points at.
@@ -155,7 +155,7 @@ nothing of them.
 
 Encrypted text messages and calls work all the way through to users. The client drives each channel's MLS group
 through this delivery service. See
-[RaindropClient's messages page](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption).
+[RaindropClient's messages page](../../RaindropClient/docs/messages-chat.md#encryption).
 
 ### Events and notifications
 

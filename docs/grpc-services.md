@@ -228,7 +228,7 @@ protobuf inside. LiveKit's client SDK speaks it, and Raindrop relays it
 ([Voice](voice.md#the-signalling-relay)). [`VoiceSignalRoutes`](../RaindropServer/Channels/Voice/VoiceSignalRoutes.cs)
 maps it only when a transport registers an `IVoiceSignalRelay`.
 
-It is also why Kestrel still speaks HTTP/1.1 next to HTTP/2: dart:io opens WebSockets over HTTP/1.1. ALPN
+It is also why Kestrel still speaks HTTP/1.1 next to HTTP/2: the client opens that WebSocket over HTTP/1.1. ALPN
 picks per connection.
 
 ### Extra listeners

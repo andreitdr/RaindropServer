@@ -23,8 +23,8 @@ HTTP/2 and HTTP/1.1, negotiated by ALPN per connection.
 
 - **HTTP/2** carries everything a client says: every [gRPC](grpc-services.md) call and the event stream,
   multiplexed over one connection.
-- **HTTP/1.1** remains for the voice signalling relay's WebSocket, which LiveKit's client SDK opens as an
-  ordinary upgrade (dart:io cannot open a WebSocket over HTTP/2).
+- **HTTP/1.1** remains for the voice signalling relay's WebSocket, which the client opens as an ordinary
+  upgrade.
 
 ### Protocol versions
 

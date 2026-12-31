@@ -318,7 +318,7 @@ kept equal to the client's `shareTopBitrate`):
 
 Choosing what to share, how a share is sized and sent, the versions it is sent in, and which platforms can
 capture a window's sound all belong to the client. See its
-[voice page](../../RaindropClient/docs/voice.md#screen-sharing).
+[voice page](../../RaindropClient/docs/voice.md#sharing-a-screen).
 
 ## Keeping Raindrop and LiveKit in step
 
@@ -413,7 +413,7 @@ This is the one route clients use that is not gRPC. It carries LiveKit's own pro
 LiveKit's protobuf inside, because that is what LiveKit's client SDK speaks. `VoiceSignalRoutes` maps
 `/api/channels/voice/signal/{**path}` only when a transport registers an `IVoiceSignalRelay`. None of
 Raindrop's own authentication runs there: the caller authenticates with LiveKit's token, not a Raindrop
-session. The route answers GET and CONNECT, so a WebSocket works over HTTP/1.1, which dart:io uses, or
+session. The route answers GET and CONNECT, so a WebSocket works over HTTP/1.1, which the client uses, or
 HTTP/2.
 
 ## End-to-end encrypted calls
@@ -465,7 +465,7 @@ Media published without encryption, or not decrypting with the group's key, is n
 is kept silent, and a camera is neither rendered nor subscribed to. The call bar shows the state as a lock.
 Clients also refuse to send a camera the frame cryptor did not take, and pin the video codec for that
 reason. See the client's
-[voice page](../../RaindropClient/docs/voice.md#codecs-and-the-frame-cryptor).
+[voice page](../../RaindropClient/docs/voice.md#encryption).
 
 ## Voice API
 
@@ -744,8 +744,7 @@ say which side ran out of ways to connect:
 - **No `[remote]` candidates at all.** The client never got as far as gathering. Look in its own logs.
 - **`[remote]` candidates, but every one of them `tcp … :9`.** Those are ICE-TCP active placeholders. A
   client offering nothing else has no UDP transport. On a sandboxed macOS build that means the app is
-  missing `com.apple.security.network.server`; see the client's
-  [voice page](../../RaindropClient/docs/voice.md#platform-setup).
+  missing `com.apple.security.network.server`.
 - **`[local]` candidates naming an address the client cannot reach**, such as `127.0.0.1` when the client is
   on another machine, or a container address. With `--node-ip` at `127.0.0.1` the relay rewrites loopback to
   the address the client used. A `127.0.0.1` here therefore means the client reached Raindrop by `localhost`

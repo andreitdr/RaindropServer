@@ -587,7 +587,7 @@ public class AttachmentServiceTests : IDisposable
 
 /// <summary>
 /// The bytes a v2 attestation signs, against a vector computed independently of this code — the same one
-/// the client's <c>message_payload_test.dart</c> checks, so the two sides cannot drift apart.
+/// the client's own tests check, so the two sides cannot drift apart.
 /// </summary>
 public class AttestationWithFilesTests
 {

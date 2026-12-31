@@ -16,7 +16,7 @@ They are checked out side by side in one folder:
 | Project | What it is |
 |---|---|
 | **RaindropServer** (this repo) | The backend: accounts, roles, channels, messages, attachments, voice, push events, notifications and the MLS delivery service |
-| [RaindropClient](../RaindropClient/README.md) | The Flutter app for macOS, Windows, Linux, iOS and Android, which compiles RaindropCrypto into itself |
+| [RaindropClient](../RaindropClient/README.md) | The app for macOS, Windows, Linux, iOS and Android, in Rust with native UIs, which compiles RaindropCrypto into itself |
 | [RaindropCrypto](../RaindropCrypto/README.md) | The end-to-end encryption core: Rust, MLS (RFC 9420) over OpenMLS. It runs on clients only. This server never links it and never holds a private key |
 | [RaindropProto](../RaindropProto/README.md) | The gRPC services and protobuf messages the client and server share. The server compiles them on every build |
 

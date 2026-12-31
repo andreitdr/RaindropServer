@@ -63,8 +63,8 @@ Store tests run on SQLite, and also on PostgreSQL and SQL Server when `RAINDROP_
 `RAINDROP_TEST_SQLSERVER` holds a connection string. The docker-compose services will do.
 [CI](ci-and-releases.md#jobs) runs all three.
 
-End-to-end tests against a running server, with the real Rust core, are in the client:
-`RaindropClient/test/integration/`.
+End-to-end tests against a running server, with the real client, are in
+[RaindropClient](../../RaindropClient/docs/architecture.md#tests-against-real-servers). They build this server themselves.
 
 ### Calling the server by hand
 

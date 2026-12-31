@@ -143,7 +143,7 @@ length-prefixed field) and the 32 bytes of its ciphertext's SHA-256. A report se
 
 Clients check the attestation too. They hide a text, files or edit payload that could not be reported, so
 a modified app cannot post messages that nobody can report
-([RaindropClient](../../RaindropClient/docs/messages-chat.md#end-to-end-encryption)). A new way of
+([RaindropClient](../../RaindropClient/docs/messages-chat.md#encryption)). A new way of
 attesting therefore needs a new payload type.
 
 ### Checking a report
@@ -324,7 +324,7 @@ server knows nothing of it, and an older app shows it as a normal message.
 A **mention** works the same way: the encrypted payload lists `mentions` (a user id and where in the
 body). The server is deliberately never told who is mentioned, so a push, which it writes, cannot say
 "mentioned you", and a muted channel stays quiet. There is no `@everyone`, because the server could not
-enforce who may use it. See [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#mentions).
+enforce who may use it. See [RaindropClient's messages doc](../../RaindropClient/docs/messages-chat.md#what-can-be-done-to-a-message).
 
 ## Typing
 

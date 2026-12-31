@@ -181,6 +181,6 @@ This server is one of four repositories (see the [docs index](README.md#the-four
   ([wire contracts](../../RaindropCrypto/docs/wire-contracts.md)) that this server parses only as far as it must.
   It verifies device certificates and frame-checks `MLSMessage` wrappers (`E2ee/MlsFraming.cs`), and it never
   decrypts.
-- **[RaindropClient](../../RaindropClient/docs/network-layer.md)** is the only client. It generates Dart from the
+- **[RaindropClient](../../RaindropClient/docs/network-layer.md)** is the only client. It generates Rust from the
   same protos, so the two cannot disagree about a field, but they can disagree about meaning. A change in
   behaviour here means a matching change there, and in both docs folders.

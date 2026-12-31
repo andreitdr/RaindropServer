@@ -404,7 +404,7 @@ a Raindrop server is a single process.
 
 ## Related
 
-- The client's [Live updates doc](../../RaindropClient/docs/live-updates.md): how the Flutter client follows
+- The client's [Live updates doc](../../RaindropClient/docs/live-updates.md): how the client follows
   this stream (heartbeats, reconnect and backoff, re-reading after `ready`).
 - [Wire format](wire-formats.md) and RaindropProto's [streams doc](../../RaindropProto/docs/streams.md).
 - [Users](users.md): sessions, and `ISessionListener`.
