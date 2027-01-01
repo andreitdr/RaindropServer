@@ -13,8 +13,8 @@
 // limitations under the License.
 
 // A trimmed copy of the RoomService messages Raindrop calls, from github.com/livekit/protocol at commit
-// a4f4b5c0c23f (protobufs/livekit_room.proto and protobufs/livekit_models.proto) — the protocol
-// livekit-server v1.13.7, the image docker-compose.yml pins, is built against. Only the fields Raindrop
+// 74479d5d92ba (protobufs/livekit_room.proto and protobufs/livekit_models.proto) — the protocol
+// livekit-server v1.14.1, the image docker-compose.yml pins, is built against. Only the fields Raindrop
 // reads or sets are here; their numbers and types are copied exactly, and everything left out is simply
 // skipped as an unknown field when LiveKit sends it. Update both together: a newer image may add fields,
 // but LiveKit never renumbers one.

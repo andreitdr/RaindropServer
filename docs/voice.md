@@ -688,7 +688,7 @@ The `server` service in `docker-compose.yml` depends on `livekit` and gets the p
 [`deploy.sh`](deployment.md) sets both up on a host, with a pair it generates there. See
 [Local development & Docker](local-development-and-docker.md#livekit-for-voice-channels).
 
-The image is pinned (`v1.13.7` today) and is not `latest`. Raindrop drives LiveKit's room API (listing rooms
+The image is pinned (`v1.14.1` today) and is not `latest`. Raindrop drives LiveKit's room API (listing rooms
 and participants, updating permissions, removing participants, deleting rooms) as Twirp in its binary
 protobuf form, using a trimmed copy of LiveKit's own RoomService messages,
 [`RaindropServer.Voice.LiveKit/Protos/livekit_room_service.proto`](../RaindropServer.Voice.LiveKit/Protos/livekit_room_service.proto).
