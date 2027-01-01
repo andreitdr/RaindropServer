@@ -2,7 +2,6 @@ using System.Data.Common;
 using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Net.Sockets;
-using System.Runtime.InteropServices;
 using RaindropServer;
 using RaindropServer.Attachments;
 using RaindropServer.Channels;
@@ -263,17 +262,26 @@ var userStore = server.Services.GetRequiredService<IUserStore>();
 var claims = server.Services.GetRequiredService<AccountClaimService>();
 var moderation = server.Services.GetRequiredService<ModerationService>();
 
-// ── 7. Main thread: the server owner's console ───────────────────────────────
+// ── 7. The server owner's console ────────────────────────────────────────────
 // The server runs independently; use this loop for your own CLI commands.
+
+// Completes when the server begins to stop. Ctrl-C and SIGTERM arrive this way: the host handles both
+// signals itself and stops serving, so the console only has to notice and let the process end.
+// RunContinuationsAsynchronously matters here: without it, the whole shutdown would run inline on the
+// runtime's signal-handling thread, and no further signal would be processed until it was over.
+var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+using var stoppingRegistration = server.Services.GetRequiredService<IHostApplicationLifetime>()
+    .ApplicationStopping.Register(() => stopping.TrySetResult());
+
 while (true)
 {
-    var input = Console.ReadLine()?.Trim();
+    var input = (await ReadLineAsync())?.Trim();
 
     if (input is null)
     {
-        // No console to read from — a container started without a TTY, say. There is nobody to take
-        // commands from, so keep serving until the process is asked to stop.
-        await WaitForStopSignalAsync();
+        // The server is stopping, or there is no console to read from — a container started without a
+        // TTY, say. Then there is nobody to take commands from, so keep serving until asked to stop.
+        await stopping.Task;
         break;
     }
 
@@ -368,7 +376,7 @@ while (true)
             break;
 
         case "dashboard-reset":
-            ResetDashboard();
+            await ResetDashboardAsync();
             break;
 
         case "events":
@@ -614,7 +622,7 @@ async Task ReclaimAsync(string[] words)
     Console.WriteLine("  channel you trust. Whoever redeems the code becomes that member: their devices are signed");
     Console.WriteLine("  out, every member sees their safety number change, and messages they could read before");
     Console.Write("  stay unreadable to the new identity. Type 'yes' to issue a code: ");
-    if (!string.Equals(Console.ReadLine()?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
+    if (!string.Equals((await ReadLineAsync())?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
     {
         Console.WriteLine("  No code was issued.");
         return;
@@ -641,7 +649,7 @@ async Task ReclaimAsync(string[] words)
 async Task PurgePlaintextAsync()
 {
     Console.Write("  Delete every plaintext message and the deleted-message archive? This cannot be undone. Type 'yes': ");
-    if (!string.Equals(Console.ReadLine()?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
+    if (!string.Equals((await ReadLineAsync())?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
     {
         Console.WriteLine("  Nothing was deleted.");
         return;
@@ -705,7 +713,7 @@ void PrintDashboard()
 
 // The way back in for an owner who forgot the dashboard's password: whoever is at the console owns the
 // server, so they may start the dashboard's setup again.
-void ResetDashboard()
+async Task ResetDashboardAsync()
 {
     if (dashboard is null)
     {
@@ -714,7 +722,7 @@ void ResetDashboard()
     }
 
     Console.Write("  Forget the dashboard's username and password and sign out every browser? Type 'yes': ");
-    if (!string.Equals(Console.ReadLine()?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
+    if (!string.Equals((await ReadLineAsync())?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
     {
         Console.WriteLine("  Nothing was changed.");
         return;
@@ -758,26 +766,22 @@ async Task ChangeRoleAsync(string[] words)
     }
 }
 
-// Blocks until the process is asked to shut down, so the server outlives a closed stdin.
-async Task WaitForStopSignalAsync()
+// The next line typed at the console, or null when none will come: the input has ended, or the server is
+// stopping. Nothing can cancel Console.ReadLine, so it waits on a thread of its own, which a stopping
+// server leaves behind; being a background thread, it does not keep the process alive.
+async Task<string?> ReadLineAsync()
 {
-    // RunContinuationsAsynchronously matters here: without it, everything that follows the await
-    // below — the whole shutdown — would run inline on the runtime's signal-handling thread, the one
-    // thread every PosixSignalRegistration in the process shares. Occupying it means no further
-    // signal is processed while we shut down, so an impatient second SIGTERM or Ctrl-C is ignored
-    // and the host's own handlers are held up behind ours.
-    var stopping = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+    if (stopping.Task.IsCompleted)
+        return null;
 
-    using var interrupt = PosixSignalRegistration.Create(PosixSignal.SIGINT, Stop);
-    using var terminate = PosixSignalRegistration.Create(PosixSignal.SIGTERM, Stop);
+    var line = Task.Factory.StartNew(
+        Console.ReadLine, CancellationToken.None, TaskCreationOptions.LongRunning, TaskScheduler.Default);
 
-    await stopping.Task;
+    if (await Task.WhenAny(line, stopping.Task) == line)
+        return await line;
 
-    void Stop(PosixSignalContext context)
-    {
-        context.Cancel = true;
-        stopping.TrySetResult();
-    }
+    Console.WriteLine(); // Ends the line the cursor was left on: a question, or a command half typed.
+    return null;
 }
 
 // Kicks (for a while) or bans (until lifted) a member, after a 'yes': their sessions end at once.
@@ -812,7 +816,7 @@ async Task RemoveMemberAsync(string[] words)
     Console.Write(kick
         ? $"  Remove {user.Username} until {until:yyyy-MM-dd HH:mm} UTC? Type 'yes': "
         : $"  Ban {user.Username} until you lift it? Type 'yes': ");
-    if (!string.Equals(Console.ReadLine()?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
+    if (!string.Equals((await ReadLineAsync())?.Trim(), "yes", StringComparison.OrdinalIgnoreCase))
     {
         Console.WriteLine("  Nothing was changed.");
         return;

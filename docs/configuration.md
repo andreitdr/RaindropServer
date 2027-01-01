@@ -529,7 +529,8 @@ database has not applied yet, as SQL with the ledger inserts, and exits 0, or 1 
 ## The owner console
 
 Once the server is running with a TTY attached, [`ServerCli/Program.cs`](../ServerCli/Program.cs) runs an
-interactive console on the main thread.
+interactive console. `quit`, Ctrl-C (`SIGINT`) and `SIGTERM` all stop the server the same way, whether the console is
+waiting for a command or for a typed `yes`. A question left open that way counts as a no.
 
 ### Commands
 
@@ -592,9 +593,11 @@ owner has left, and the only way to grant the very first role on a server with `
 
 ### Without a TTY
 
-With no TTY attached (a container started without one, for example), the server skips the console and waits for
-`SIGINT` or `SIGTERM`. Either way, shutting down first closes every open event stream with `server_stopping`
-(status `UNAVAILABLE`), so clients reconnect rather than guess.
+With no TTY attached (a container started without one, for example), the server skips the console and serves until it
+receives `SIGINT` or `SIGTERM`. Ctrl-D in a terminal does the same: it ends the console, not the server.
+
+However it is stopped, the server first closes every open event stream with `server_stopping` (status `UNAVAILABLE`),
+so clients reconnect rather than guess.
 
 ## Related
 

@@ -56,6 +56,8 @@ memory, with fake APNs and FCM). `RaindropServer.Tests` covers:
 - messages: edits and reactions, pins, disappearing messages, typing, attachments, and reports with their files
 - channels, direct messages, roles, profiles, kicks, bans and invites, and notifications
 - configuration, rate limits, and the owner dashboard
+- stopping the server (`ConsoleTests.cs`): `ServerCli` as a process of its own, stopped by `SIGINT`, `SIGTERM` and
+  `quit`, with and without a console
 - LiveKit option validation, the LiveKit startup check, and rewriting ICE candidates
 - [schema migrations](database-modules.md#tests)
 

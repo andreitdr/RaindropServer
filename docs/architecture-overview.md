@@ -149,9 +149,10 @@ messages and not as a stack trace.
    server's key.
 6. **Start the server on a background thread.** `ServerHost.Start(services, hostOptions)` runs ASP.NET Core
    inside `Task.Run`, and the CLI waits until the port is bound.
-7. **Run the owner's console** on the main thread. See [Configuration](configuration.md#the-owner-console) for
-   the commands. With no console attached (a container without a TTY), the process waits for `SIGINT` or
-   `SIGTERM`.
+7. **Run the owner's console** until `quit`, Ctrl-C (`SIGINT`) or `SIGTERM`. See
+   [Configuration](configuration.md#the-owner-console) for the commands. With no console attached (a container
+   without a TTY), only a signal stops the process. The host handles both signals itself, and the console follows
+   its `ApplicationStopping`.
 
 `ServerHost` is `IAsyncDisposable` and exposes `Services`. The console, and anything else run alongside it, acts
 through the same service instances the gRPC services use and does not write behind the running server's back.
