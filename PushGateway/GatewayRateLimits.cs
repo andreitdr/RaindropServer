@@ -29,10 +29,17 @@ public sealed class GatewayRateLimits : IDisposable
     private const int Segments = 6;
 
     /// <summary>
-    /// What <c>Retry-After</c> says when the limiter gives no figure (a sliding window never does): one
-    /// segment, the soonest any permit comes back.
+    /// What <c>Retry-After</c> says on every refusal: one segment, the longest until the window next
+    /// moves on and permits can come back.
     /// </summary>
-    internal static readonly TimeSpan SegmentLength = Window / Segments;
+    /// <remarks>
+    /// After a burst none may come back until a whole window has passed, so a caller can be refused
+    /// again; a refused request takes no permit from the limit that refused it, so asking early does
+    /// not push the next one back. The lease's own <see cref="MetadataName.RetryAfter"/> is left alone
+    /// on purpose: the sliding window reports one from .NET 11 on and none on .NET 10, and the answer
+    /// must not depend on the runtime.
+    /// </remarks>
+    private static readonly TimeSpan SegmentLength = Window / Segments;
 
     private readonly PartitionedRateLimiter<string> _devices;
 
@@ -43,11 +50,10 @@ public sealed class GatewayRateLimits : IDisposable
             RateLimitPartition.GetSlidingWindowLimiter(key, _ => Sliding(limit)));
     }
 
-    /// <summary>Takes one push from <paramref name="target"/>'s allowance, or says how long until there is one.</summary>
-    public bool TryAcquireDevice(DeviceTarget target, out TimeSpan retryAfter)
+    /// <summary>Takes one push from <paramref name="target"/>'s allowance; false when there is none left.</summary>
+    public bool TryAcquireDevice(DeviceTarget target)
     {
         using var lease = _devices.AttemptAcquire(DeviceKey(target));
-        retryAfter = lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : SegmentLength;
         return lease.IsAcquired;
     }
 
@@ -63,8 +69,7 @@ public sealed class GatewayRateLimits : IDisposable
             limiter.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
             limiter.OnRejected = (context, cancellationToken) =>
             {
-                SetRetryAfter(context.HttpContext.Response,
-                    context.Lease.TryGetMetadata(MetadataName.RetryAfter, out var wait) ? wait : SegmentLength);
+                SetRetryAfter(context.HttpContext.Response);
 
                 return new ValueTask(GatewayEndpoints.Error(StatusCodes.Status429TooManyRequests, "rate_limited")
                     .ExecuteAsync(context.HttpContext));
@@ -98,9 +103,9 @@ public sealed class GatewayRateLimits : IDisposable
         return $"{new IPAddress(bytes)}/64";
     }
 
-    /// <summary>Writes <c>Retry-After</c> in whole seconds, rounded up.</summary>
-    internal static void SetRetryAfter(HttpResponse response, TimeSpan wait) =>
-        response.Headers.RetryAfter = Math.Max(1, (int)Math.Ceiling(wait.TotalSeconds)).ToString(CultureInfo.InvariantCulture);
+    /// <summary>Writes <c>Retry-After</c>, in whole seconds.</summary>
+    internal static void SetRetryAfter(HttpResponse response) =>
+        response.Headers.RetryAfter = ((int)SegmentLength.TotalSeconds).ToString(CultureInfo.InvariantCulture);
 
     private static SlidingWindowRateLimiterOptions Sliding(int permits) => new()
     {

@@ -127,9 +127,9 @@ public static class GatewayEndpoints
         if (providers.FirstOrDefault(provider => provider.Platform == target.Platform) is not { } provider)
             return Error(StatusCodes.Status503ServiceUnavailable, "provider_unavailable");
 
-        if (!limits.TryAcquireDevice(target, out var retryAfter))
+        if (!limits.TryAcquireDevice(target))
         {
-            GatewayRateLimits.SetRetryAfter(http.Response, retryAfter);
+            GatewayRateLimits.SetRetryAfter(http.Response);
             return Error(StatusCodes.Status429TooManyRequests, "rate_limited");
         }
 

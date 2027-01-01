@@ -189,8 +189,9 @@ gateway token gets no extra allowance. An IPv6 caller is counted by its /64.
 Behind a proxy, list the proxy in `trustedProxies` so that `X-Forwarded-For` is believed. Otherwise every
 caller counts as the proxy.
 
-A refusal is `429` with `Retry-After`: the limiter's figure when it gives one, otherwise one window segment
-(10 s).
+A refusal is `429` with `Retry-After: 10`: one window segment, the longest until the window next moves on and
+permits can come back. After a burst it can take the whole minute, so a caller may be refused again; a refused
+request does not count against the limit that refused it.
 
 ## Configuration
 
