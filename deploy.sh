@@ -1,17 +1,23 @@
 #!/usr/bin/env bash
-# Deploys RaindropServer to a Docker host over SSH: exports a git ref, builds the image on the server
-# with docker compose, restarts the stack, and checks that the server came back as the same server.
+# Deploys RaindropServer over SSH and checks that the server came back as the same server. Two ways:
+#   docker   exports a git ref, builds the image on the server with docker compose, restarts the stack
+#   bare     builds here, installs Raindrop, PostgreSQL and LiveKit as the server's own services
+#            (deploy-bare-metal.sh, which detects the Linux distribution and its package manager)
 #
 # Usage:
-#   ./deploy.sh                 # deploy HEAD (what is committed), after showing the plan and asking
+#   ./deploy.sh test            # deploy HEAD (what is committed) to the test server, after asking
+#   ./deploy.sh prod            # the same to the production server
+#   ./deploy.sh                 # the only server set up; with both set up, one has to be named
 #   ./deploy.sh --ref v1.0.2    # deploy any tag, branch or commit; deploying an older one is the rollback
 #   ./deploy.sh --dry-run       # check the server and show the plan, change nothing
 #   ./deploy.sh --yes           # skip the confirmation
 #   ./deploy.sh --setup         # go through the server's setup questions again (notifications)
 #
-# Where to (flags, or the environment variables in brackets). Nothing is assumed: the first run asks,
-# and remembers the answers in deploy.local.env beside this script (git-ignored), which push-setup.sh
-# reads too.
+# Where to (flags, or the environment variables in brackets). Nothing is assumed: the first run of a
+# target (test or prod) asks, and remembers the answers in deploy.local.env beside this script
+# (git-ignored), as TEST_* and PROD_*. push-setup.sh reads the PROD_* ones.
+#   --mode docker|bare how it is installed there; a bare-metal deploy needs the .NET SDK here
+#                                                      [DEPLOY_MODE, default docker]
 #   --host <address>   the server's address or an ~/.ssh/config name       [DEPLOY_HOST]
 #   --user <name>      the SSH user, who must be allowed to run docker     [DEPLOY_USER]
 #   --dir <path>       the deploy directory there; relative paths start in that user's home
@@ -62,17 +68,15 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-# Where to deploy: the environment, then what an earlier run remembered, then the flags below.
+# Where to deploy: the environment and the flags, then what an earlier run of this target remembered.
+# DEPLOY_* lines are what earlier versions wrote; they count as the production server.
 LOCAL_SETTINGS="$ROOT_DIR/deploy.local.env"
-SAVED_HOST=""; SAVED_USER=""; SAVED_DIR=""
-if [ -f "$LOCAL_SETTINGS" ]; then
-    SAVED_HOST="$(sed -n 's/^DEPLOY_HOST=//p' "$LOCAL_SETTINGS" | tail -n 1)"
-    SAVED_USER="$(sed -n 's/^DEPLOY_USER=//p' "$LOCAL_SETTINGS" | tail -n 1)"
-    SAVED_DIR="$(sed -n 's/^DEPLOY_DIR=//p' "$LOCAL_SETTINGS" | tail -n 1)"
-fi
-HOST="${DEPLOY_HOST:-$SAVED_HOST}"
-SSH_USER="${DEPLOY_USER:-$SAVED_USER}"
-REMOTE_DIR="${DEPLOY_DIR:-${SAVED_DIR:-raindrop}}"
+saved() { if [ -f "$LOCAL_SETTINGS" ]; then sed -n "s/^$1=//p" "$LOCAL_SETTINGS" | tail -n 1; fi; }
+TARGET_NAME=""
+HOST="${DEPLOY_HOST:-}"
+SSH_USER="${DEPLOY_USER:-}"
+REMOTE_DIR="${DEPLOY_DIR:-}"
+MODE="${DEPLOY_MODE:-}"
 REF="HEAD"
 DRY_RUN=false
 ASSUME_YES=false
@@ -92,13 +96,13 @@ die()  { fail "$1"; exit 1; }
 
 usage() {
     cat <<EOF
-Usage: ./deploy.sh [--ref <tag|branch|commit>] [--dry-run] [--yes] [--host <address>] [--user <name>] [--dir <path>]
+Usage: ./deploy.sh [test|prod] [--mode docker|bare] [--ref <tag|branch|commit>] [--dry-run] [--yes] [--host <address>] [--user <name>] [--dir <path>]
                    [--proto-ref <tag|branch|commit>] [--proto-dir <path>]
                    [--setup] [--notifications on|off] [--push-url <https url>|none]
 
 Deploys the committed state of this repository (HEAD unless --ref says otherwise), built against the
 committed state of ../RaindropProto (HEAD unless --proto-ref says otherwise), to
-${SSH_USER:-<user>}@${HOST:-<host>}:$REMOTE_DIR. See the comment at the top of this file for what happens there.
+the target's server. See the comment at the top of this file for what happens there.
 EOF
 }
 
@@ -106,6 +110,8 @@ value_of() { [ "$#" -ge 2 ] || die "$1 needs a value"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in
+        test|prod) [ -z "$TARGET_NAME" ] || die "name one target, test or prod"; TARGET_NAME="$1"; shift ;;
+        --mode)    value_of "$@"; MODE="$2"; shift 2 ;;
         --ref)     value_of "$@"; REF="$2"; shift 2 ;;
         --host)    value_of "$@"; HOST="$2"; shift 2 ;;
         --user)    value_of "$@"; SSH_USER="$2"; shift 2 ;;
@@ -133,15 +139,37 @@ ask() {  # ask <prompt> <default>: one line from the terminal, or the default wh
     printf '%s' "${answer:-$2}"
 }
 
+if [ -z "$TARGET_NAME" ]; then
+    HAS_TEST="$(saved TEST_HOST)"
+    HAS_PROD="$(saved PROD_HOST)"; HAS_PROD="${HAS_PROD:-$(saved DEPLOY_HOST)}"
+    if [ -n "$HAS_TEST" ] && [ -n "$HAS_PROD" ]; then
+        die "two servers are set up; say which: ./deploy.sh test ($HAS_TEST) or ./deploy.sh prod ($HAS_PROD)"
+    fi
+    if [ -n "$HAS_TEST" ]; then TARGET_NAME=test; else TARGET_NAME=prod; fi
+fi
+PREFIX="$(printf '%s' "$TARGET_NAME" | tr 'a-z' 'A-Z')"
+remembered() {
+    local value
+    value="$(saved "${PREFIX}_$1")"
+    if [ -z "$value" ] && [ "$PREFIX" = PROD ]; then value="$(saved "DEPLOY_$1")"; fi
+    printf '%s' "$value"
+}
+HOST="${HOST:-$(remembered HOST)}"
+SSH_USER="${SSH_USER:-$(remembered USER)}"
+REMOTE_DIR="${REMOTE_DIR:-$(remembered DIR)}"
+REMOTE_DIR="${REMOTE_DIR:-raindrop}"
+MODE="${MODE:-$(remembered MODE)}"
+
 if [ -z "$HOST" ] || [ -z "$SSH_USER" ]; then
     [ -t 0 ] || die "where to deploy is not known yet: pass --host and --user (or DEPLOY_HOST and DEPLOY_USER) once"
     cat <<'WHERE'
 
-Where should Raindrop run? This is asked once and remembered in deploy.local.env, next to this script.
+Where should Raindrop run? This is asked once per target and remembered in deploy.local.env.
 
-  The server is any Linux machine with Docker and the Compose plugin, reachable over SSH. The SSH user
-  must be allowed to run docker without sudo (sudo usermod -aG docker <user>, then log in again), and
-  should log in with a key rather than a password (ssh-copy-id <user>@<host>).
+  The server is any Linux machine reachable over SSH, with a user who should log in with a key rather
+  than a password (ssh-copy-id <user>@<host>).
+  For a docker install it needs Docker and the Compose plugin, which that user may run without sudo
+  (sudo usermod -aG docker <user>, then log in again). For a bare-metal install it needs sudo.
     Docker Engine:   https://docs.docker.com/engine/install/
     Compose plugin:  https://docs.docker.com/compose/install/linux/
 
@@ -149,8 +177,11 @@ WHERE
     [ -n "$HOST" ] || HOST="$(ask "The server's address (an IP, a host name, or an ~/.ssh/config name)" "")"
     [ -n "$SSH_USER" ] || SSH_USER="$(ask "The SSH user on it" "")"
     REMOTE_DIR="$(ask "The folder there to deploy into (relative to that user's home)" "$REMOTE_DIR")"
+    [ -n "$MODE" ] || MODE="$(ask "Install with docker, or bare (bare metal)" "docker")"
     { [ -n "$HOST" ] && [ -n "$SSH_USER" ]; } || die "both the address and the user are needed"
 fi
+MODE="${MODE:-docker}"
+case "$MODE" in docker|bare) ;; *) die "--mode takes docker or bare, not '$MODE'" ;; esac
 
 # Everything below ends up inside ssh command lines, so accept only plain values.
 REMOTE_DIR="${REMOTE_DIR#\~/}"
@@ -161,15 +192,32 @@ REMOTE_DIR="${REMOTE_DIR#\~/}"
 [[ "$REF" =~ ^[A-Za-z0-9._/@^~-]+$ ]]           || die "--ref '$REF' is not a plain tag, branch or commit name"
 [[ "$PROTO_REF" =~ ^[A-Za-z0-9._/@^~-]+$ ]]     || die "--proto-ref '$PROTO_REF' is not a plain tag, branch or commit name"
 
-for tool in git ssh sed; do
+TOOLS="git ssh sed"
+[ "$MODE" != bare ] || TOOLS="$TOOLS tar dotnet"
+for tool in $TOOLS; do
     command -v "$tool" >/dev/null 2>&1 || die "'$tool' is required but was not found on this machine"
 done
 
-# Remembered for the next run (and for push-setup.sh) once they are known to be well formed.
-if [ "$HOST" != "$SAVED_HOST" ] || [ "$SSH_USER" != "$SAVED_USER" ] || [ "$REMOTE_DIR" != "${SAVED_DIR:-raindrop}" ]; then
-    printf '# Where deploy.sh and push-setup.sh deploy to. Written by deploy.sh; edit or delete freely.\nDEPLOY_HOST=%s\nDEPLOY_USER=%s\nDEPLOY_DIR=%s\n' \
-        "$HOST" "$SSH_USER" "$REMOTE_DIR" > "$LOCAL_SETTINGS"
-fi
+# Remembered for the next run (and for push-setup.sh) once they are known to be well formed. The other
+# target's lines are kept; old DEPLOY_* lines become PROD_*.
+remember() {
+    local other=TEST kept=""
+    [ "$PREFIX" = PROD ] || other=PROD
+    if [ -f "$LOCAL_SETTINGS" ]; then
+        kept="$(grep "^${other}_" "$LOCAL_SETTINGS" || true)"
+        if [ "$other" = PROD ] && [ -z "$kept" ]; then
+            kept="$(sed -n -e 's/^DEPLOY_HOST=/PROD_HOST=/p' -e 's/^DEPLOY_USER=/PROD_USER=/p' -e 's/^DEPLOY_DIR=/PROD_DIR=/p' "$LOCAL_SETTINGS")"
+        fi
+    fi
+    {
+        echo "# Where deploy.sh and push-setup.sh deploy to. Written by deploy.sh; edit or delete freely."
+        [ -z "$kept" ] || printf '%s\n' "$kept"
+        printf '%s_HOST=%s\n%s_USER=%s\n%s_DIR=%s\n%s_MODE=%s\n' \
+            "$PREFIX" "$HOST" "$PREFIX" "$SSH_USER" "$PREFIX" "$REMOTE_DIR" "$PREFIX" "$MODE"
+    } > "$LOCAL_SETTINGS.new"
+    mv "$LOCAL_SETTINGS.new" "$LOCAL_SETTINGS"
+}
+remember
 
 # The setup flags, checked before anything is touched.
 if [ -n "$PUSH_URL" ] && [ "$PUSH_URL" != none ]; then
@@ -216,9 +264,10 @@ CTL_DIR="$(mktemp -d /tmp/raindrop-deploy.XXXXXX)"
 SSH_OPTS=(-o ControlMaster=auto -o "ControlPath=$CTL_DIR/%C" -o ControlPersist=300
           -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=8 -o LogLevel=ERROR)
 
+BUILD_DIR=""
 cleanup() {
     ssh "${SSH_OPTS[@]}" -O exit "$TARGET" >/dev/null 2>&1 || true
-    rm -rf "$CTL_DIR"
+    rm -rf "$CTL_DIR" ${BUILD_DIR:+"$BUILD_DIR"}
 }
 trap cleanup EXIT
 
@@ -298,6 +347,12 @@ is_published() {
     [[ " $PUBLISHED_LIVEKIT_SECRETS " == *" $hash "* ]]
 }
 
+# True for an address of this machine other than loopback. Earlier versions of deploy.sh gave LiveKit the
+# server's LAN address, which Raindrop's relay then left as it was for clients that cannot reach it.
+is_own_address() {
+    [ -n "$1" ] && [[ " $(hostname -I 2>/dev/null || true) " == *" $1 "* ]]
+}
+
 # What deploy.sh has to generate in this server's .env, one "<name> <why>" line each. The database
 # password is written only before data/postgres exists: the database keeps the one it was made with.
 env_gaps() {
@@ -309,6 +364,9 @@ env_gaps() {
         echo "LIVEKIT_API_SECRET the one it has was published with earlier releases"
     elif [ "${#secret}" -lt 32 ]; then
         echo "LIVEKIT_API_SECRET the one it has is too short for the server to accept"
+    fi
+    if is_own_address "$(env_value LIVEKIT_NODE_IP)"; then
+        echo "LIVEKIT_NODE_IP it is this machine's own address, which clients on other networks may not reach"
     fi
     [ -n "$(env_value MSSQL_SA_PASSWORD)" ] || echo "MSSQL_SA_PASSWORD it has none"
     if [ ! -e "$app/data/postgres" ]; then
@@ -328,6 +386,7 @@ fill_env() {
         say "Generating $name in .env: $why"
         case "$name" in
             LIVEKIT_API_SECRET) set_env "$name" "$(rand_b64 48)" ;;
+            LIVEKIT_NODE_IP)    set_env "$name" 127.0.0.1 ;;
             MSSQL_SA_PASSWORD)  set_env "$name" "Rd-$(rand_hex 16)" ;;
             POSTGRES_PASSWORD)  set_env "$name" "$(rand_hex 24)" ;;
         esac
@@ -345,7 +404,6 @@ livekit_pair_changed() {
 }
 
 write_env() {
-    local node_ip="$1"
     ( umask 077
       cat > .env.new <<EOF
 # Created by deploy.sh on $(date -u +%Y-%m-%dT%H:%M:%SZ). Lives on this server only: deploy.sh never
@@ -364,8 +422,9 @@ POSTGRES_PORT=127.0.0.1:5432
 MSSQL_SA_PASSWORD=Rd-$(rand_hex 16)
 MSSQL_PORT=1433
 
-# The address LiveKit tells clients to send audio to: this server's LAN address.
-LIVEKIT_NODE_IP=$node_ip
+# Leave it: Raindrop points each client at the address that client reached it by. An address set here
+# is given to every client as it is, so a LAN address cuts off everybody outside the LAN.
+LIVEKIT_NODE_IP=127.0.0.1
 LIVEKIT_API_KEY=raindrop
 LIVEKIT_API_SECRET=$(rand_b64 48)
 
@@ -414,6 +473,9 @@ YAML
 }
 
 mode_check() {
+    if [ -f /etc/raindrop/server.env ]; then
+        die "this server runs Raindrop on bare metal; deploy it with --mode bare"
+    fi
     need_docker
     local probe="$app" free_kb
     while [ ! -d "$probe" ]; do probe="$(dirname "$probe")"; done
@@ -443,7 +505,7 @@ mode_check() {
 }
 
 mode_deploy() {
-    local sha="$1" node_ip="$2" proto_sha="$3" notifications="$4" push_url="$5"
+    local sha="$1" proto_sha="$2" notifications="$3" push_url="$4"
     need_docker
     case "$notifications" in true|false) ;; *) die "notifications must be true or false, not '$notifications'" ;; esac
     case "$push_url" in -|https://*) ;; *) die "the push gateway must be an https address, not '$push_url'" ;; esac
@@ -482,7 +544,7 @@ mode_deploy() {
             die ".env is missing but data/postgres exists. Its database password came from the .env that is gone, and a newly generated one would lock the server out of its own data. Restore .env from a backup, or move data/ aside to start from scratch."
         fi
         say "No .env yet: generating one with fresh passwords (mode 600)"
-        write_env "$node_ip"
+        write_env
     fi
     fill_env
 
@@ -650,9 +712,11 @@ run_remote() {
     local mode="$1" args="" a
     shift
     for a in "$mode" "$REMOTE_DIR" "$@"; do args="$args $(sq "$a")"; done
+    local script="$REMOTE_SCRIPT"
+    [ "$MODE" != bare ] || script="$(cat "$ROOT_DIR/deploy-bare-metal.sh")"
     ssh "${SSH_OPTS[@]}" "$TARGET" \
         'f=$(mktemp) && cat > "$f" && bash "$f"'"$args"'; rc=$?; rm -f "$f"; exit $rc' \
-        <<< "$REMOTE_SCRIPT"
+        <<< "$script"
 }
 
 probe_field() { sed -n "s/^$1=//p" | head -n 1; }
@@ -683,9 +747,6 @@ BEFORE_FINGERPRINT="$(printf '%s\n' "$BEFORE_INFO" | probe_field tlsFingerprint)
 if [ "$(state running)" = yes ] && [ -z "$BEFORE_KEY" ]; then
     warn "the running server did not say its identity key (it may be a release from before the probe command), so this deploy cannot check that the new one comes back with the same key. Compare the 'Server identity' line in its log by hand afterwards."
 fi
-
-NODE_IP="127.0.0.1"
-if [[ "$HOST_ADDR" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}$ ]]; then NODE_IP="$HOST_ADDR"; fi
 
 # ---- The server's setup -----------------------------------------------------------------------------
 #
@@ -861,12 +922,22 @@ WHAT="$REF"
 if [ "$REF" = HEAD ] && [ -n "$BRANCH" ]; then WHAT="HEAD, branch $BRANCH"; fi
 printf '  %-10s %s  "%s"  (%s)\n' "deploy" "$SHORT" "$SUBJECT" "$WHAT"
 printf '  %-10s RaindropProto %s  "%s"\n' "protocol" "$PROTO_SHORT" "$(git -C "$PROTO_DIR" log -1 --format=%s "$PROTO_SHA")"
-printf '  %-10s %s:%s\n' "to" "$TARGET" "$REMOTE_DIR"
+printf '  %-10s %s:%s  (%s, %s)\n' "to" "$TARGET" "$REMOTE_DIR" "$TARGET_NAME" \
+    "$([ "$MODE" = bare ] && echo "bare metal, $(state rid)" || echo docker)"
 if [ -n "$LAST_GOOD" ]; then
     printf '  %-10s %s (the last deploy that came up healthy)\n' "replaces" "${LAST_GOOD:0:7}"
 else
     printf '  %-10s nothing recorded yet: a first deploy, or one made by hand\n' "replaces"
 fi
+if [ "$MODE" = bare ]; then
+    if [ "$(state env)" = present ]; then
+        printf '  %-10s kept in /etc/raindrop\n' "settings"
+    else
+        printf '  %-10s PostgreSQL, LiveKit and new passwords, installed from the server'"'"'s package manager\n' "install"
+    fi
+    printf '  %-10s never removed (/var/lib/raindrop and the database)\n' "data"
+    [ "$(state sudo)" != password ] || printf '  %-10s sudo on the server will ask for %s'"'"'s password\n' "root" "$SSH_USER"
+else
 if [ -n "$GENERATE" ]; then
     printf '  %-10s kept, with a new value generated for:\n' ".env"
     while read -r name why; do printf '  %-10s %s, as %s\n' "" "$name" "$why"; done <<< "$GENERATE"
@@ -874,13 +945,9 @@ elif [ "$(state env)" = present ]; then
     printf '  %-10s kept as it is\n' ".env"
 else
     printf '  %-10s missing: one will be created with generated passwords (mode 600, on the server only)\n' ".env"
-    if [ "$NODE_IP" = "127.0.0.1" ]; then
-        printf '  %-10s LiveKit will advertise 127.0.0.1; Raindrop points clients at the address they connect by\n' ""
-    else
-        printf '  %-10s LiveKit will advertise %s for audio\n' "" "$NODE_IP"
-    fi
 fi
 printf '  %-10s never touched\n' "data/"
+fi
 if [ "$NOTIF" = true ]; then
     if [ "$PUSH" = - ]; then
         printf '  %-10s on, without phone pushes (%s)\n' "notify" "$SETUP_SOURCE"
@@ -910,6 +977,66 @@ fi
 # ---- Deploy ------------------------------------------------------------------------------------------
 
 STARTED=$SECONDS   # after the prompt, so the time reported below is the deploy's and not how long you thought
+# Uploads stdin into the deploy directory's .incoming/<name>. The directory is resolved against $HOME
+# exactly as the remote scripts do, so both name the same place wherever the SSH session starts.
+upload() {
+    ssh "${SSH_OPTS[@]}" "$TARGET" \
+        "d=$(sq "$REMOTE_DIR"); case \$d in /*) ;; *) d=\$HOME/\$d ;; esac; mkdir -p \"\$d/.incoming\" && cat > \"\$d/.incoming/$1\""
+}
+
+deploy_bare() {
+    local rid version
+    rid="$(state rid)"
+    [[ "$rid" =~ ^linux-(musl-)?(x64|arm64|arm)$ ]] || die "the server reported an unknown platform '$rid'"
+
+    log "Building $SHORT for $rid on this machine"
+    BUILD_DIR="$(mktemp -d "${TMPDIR:-/tmp}/raindrop-build.XXXXXX")"
+    # The real path: macOS's temporary directory is behind a symlink, which breaks the protocol's code generation.
+    BUILD_DIR="$(cd "$BUILD_DIR" && pwd -P)"
+    mkdir -p "$BUILD_DIR/RaindropServer" "$BUILD_DIR/RaindropProto" "$BUILD_DIR/out"
+    git -C "$ROOT_DIR" archive "$SHA" | tar -xf - -C "$BUILD_DIR/RaindropServer"
+    git -C "$PROTO_DIR" archive "$PROTO_SHA" | tar -xf - -C "$BUILD_DIR/RaindropProto"
+    dotnet publish "$BUILD_DIR/RaindropServer/ServerCli/ServerCli.csproj" -c Release -r "$rid" --self-contained \
+        -o "$BUILD_DIR/out" --nologo -v quiet >&2 || die "the build failed (above); the server was not touched"
+    cp "$BUILD_DIR/RaindropServer/livekit.yaml" "$BUILD_DIR/out/"
+    # The one place the LiveKit version is pinned, for Docker and bare metal alike.
+    version="$(sed -n 's|.*image: livekit/livekit-server:v\([0-9.]*\).*|\1|p' "$BUILD_DIR/RaindropServer/docker-compose.yml")"
+    [ -n "$version" ] || die "docker-compose.yml names no LiveKit version"
+    echo "$version" > "$BUILD_DIR/out/LIVEKIT_VERSION"
+
+    log "Uploading the build"
+    COPYFILE_DISABLE=1 tar --no-xattrs -czf - -C "$BUILD_DIR/out" . | upload "native-$SHA.tar.gz"
+    upload "deploy-bare-metal.sh" < "$ROOT_DIR/deploy-bare-metal.sh"
+
+    # What to run as root, left beside the build. It finds the deploy directory from its own place,
+    # because under sudo $HOME may be root's.
+    {
+        echo '# Written by deploy.sh; installs the uploaded build.'
+        echo 'dir="$(cd "$(dirname "$0")/.." && pwd)"'
+        printf 'exec bash "$dir/.incoming/deploy-bare-metal.sh" deploy "$dir"'
+        local a
+        for a in "$SHA" "$REF" "$PROTO_SHA" "$NOTIF" "$PUSH"; do printf ' %s' "$(sq "$a")"; done
+        echo
+    } | upload "install.sh"
+
+    log "Installing on $HOST_ADDR"
+    local run="bash $REMOTE_DIR/.incoming/install.sh"
+    case "$(state sudo)" in
+        root) ssh -n "${SSH_OPTS[@]}" "$TARGET" "$run" ;;
+        free) ssh -n "${SSH_OPTS[@]}" "$TARGET" "sudo $run" ;;
+        *)
+            if [ ! -t 0 ]; then
+                fail "sudo on the server needs a password and there is no terminal to type it in. The build is uploaded; finish with:"
+                printf '\n  ssh -t %s %s\n\n' "$TARGET" "$(sq "sudo $run")" >&2
+                exit 1
+            fi
+            ssh -t "${SSH_OPTS[@]}" "$TARGET" "sudo $run" ;;
+    esac
+}
+
+if [ "$MODE" = bare ]; then
+    deploy_bare || { fail "the deploy stopped on the server (see above)."; exit 1; }
+else
 log "Uploading $SHORT, and RaindropProto $PROTO_SHORT"
 # The directory is resolved against $HOME exactly as REMOTE_SCRIPT does, so both name the same place
 # whatever directory the SSH session happens to start in.
@@ -921,9 +1048,11 @@ git -C "$PROTO_DIR" archive --format=tar.gz "$PROTO_SHA" \
         "d=$(sq "$REMOTE_DIR"); case \$d in /*) ;; *) d=\$HOME/\$d ;; esac; mkdir -p \"\$d/.incoming\" && cat > \"\$d/.incoming/proto-$PROTO_SHA.tar.gz\""
 
 log "Building and restarting on $HOST_ADDR"
-if ! run_remote deploy "$SHA" "$NODE_IP" "$PROTO_SHA" "$NOTIF" "$PUSH"; then
+if ! run_remote deploy "$SHA" "$PROTO_SHA" "$NOTIF" "$PUSH"; then
     fail "the deploy stopped on the server (see above). The running server was left alone unless the output reached 'Starting the stack'."
     exit 1
+fi
+
 fi
 
 log "Waiting for the server to answer (up to ${HEALTH_TIMEOUT}s)"
@@ -978,8 +1107,12 @@ ok "Deployed $SHORT to $TARGET in $((SECONDS - STARTED))s"
 echo
 printf '  %-13s https://%s:%s\n' "Server" "$HOST_ADDR" "$PORT"
 printf '  %-13s %s\n' "Fingerprint" "$AFTER_FINGERPRINT"
-printf '  %-13s ssh %s '"'"'cd %s && docker compose logs -f server'"'"'\n' "Logs" "$TARGET" "$REMOTE_DIR"
-if [ "$(state env)" != present ] || [ -n "$GENERATE" ]; then
+if [ "$MODE" = bare ]; then
+    printf '  %-13s %s, on the server\n' "Logs" "journalctl -u raindrop -f (OpenRC: /var/log/raindrop.log)"
+else
+    printf '  %-13s ssh %s '"'"'cd %s && docker compose logs -f server'"'"'\n' "Logs" "$TARGET" "$REMOTE_DIR"
+fi
+if [ "$MODE" = docker ] && { [ "$(state env)" != present ] || [ -n "$GENERATE" ]; }; then
     printf '  %-13s %s:%s/.env — back it up together with data/\n' "Passwords" "$TARGET" "$REMOTE_DIR"
 fi
 

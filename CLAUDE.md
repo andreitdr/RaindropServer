@@ -118,7 +118,7 @@ Store tests run on SQLite, and also on PostgreSQL and SQL Server when `RAINDROP_
 containers). `TestDatabases.OpenAsync` also runs `MigrateSchemaAsync`, so the real migrations run on
 every database under test. End-to-end
 tests against a running server, with the real Rust core, are in the client:
-`RaindropClient/test/integration/`.
+`RaindropClient/crates/raindrop_core/tests/`.
 
 Once the CLI is running, exercise it with `grpcurl` (`brew install grpcurl`). Everything is gRPC; the
 server presents a self-signed certificate by default, so `-insecure` is needed until you trust it, and
@@ -193,7 +193,12 @@ context since it references `../.dockerignore`, with the protocol as a second co
 docker build -f ServerCli/Dockerfile --build-context raindrop_proto=../RaindropProto -t raindrop-server .
 ```
 
-Deploying to the owner's own Docker server is `./deploy.sh` (reference: [`docs/deployment.md`](docs/deployment.md)):
+`./deploy.sh test|prod` deploys over SSH (reference: [`docs/deployment.md`](docs/deployment.md)). `test` is for
+intermediate builds that are not going to a beta, `prod` is the server people use; each remembers its own host and
+`--mode docker|bare` in `deploy.local.env` (`TEST_*`/`PROD_*`). Bare mode publishes `ServerCli` locally,
+self-contained, and `deploy-bare-metal.sh` installs it with PostgreSQL and LiveKit as systemd or OpenRC services
+(apt, dnf, yum, zypper, pacman, apk), rolling back to the previous build if it does not answer. A new setting or
+secret has to be handled in both modes. In docker mode
 it exports the committed `HEAD` (or `--ref`) with `git archive`, and RaindropProto's (`--proto-ref`)
 beside it, builds the image on the server, restarts `server`, and checks — with `ServerCli probe` run
 inside the container — that the server's identity key did not change. `--dry-run` changes nothing, and

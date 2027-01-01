@@ -38,9 +38,11 @@ ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 LOCAL_SETTINGS="$ROOT_DIR/deploy.local.env"
 saved() { if [ -f "$LOCAL_SETTINGS" ]; then sed -n "s/^$1=//p" "$LOCAL_SETTINGS" | tail -n 1; fi; }
 
-HOST="${DEPLOY_HOST:-$(saved DEPLOY_HOST)}"
-SSH_USER="${DEPLOY_USER:-$(saved DEPLOY_USER)}"
-REMOTE_DIR="${DEPLOY_DIR:-$(saved DEPLOY_DIR)}"
+# The production server's: PROD_*, or the DEPLOY_* lines an earlier deploy.sh wrote.
+prod() { local v; v="$(saved "PROD_$1")"; echo "${v:-$(saved "DEPLOY_$1")}"; }
+HOST="${DEPLOY_HOST:-$(prod HOST)}"
+SSH_USER="${DEPLOY_USER:-$(prod USER)}"
+REMOTE_DIR="${DEPLOY_DIR:-$(prod DIR)}"
 REMOTE_DIR="${REMOTE_DIR:-raindrop}"
 FCM=""
 APNS=""
@@ -80,11 +82,11 @@ done
 
 # The iOS app's bundle id, from the client checkout beside this one when there is one.
 if [ -z "$APNS_BUNDLE_ID" ]; then
-    project="$ROOT_DIR/../RaindropClient/ios/Runner.xcodeproj/project.pbxproj"
+    project="$ROOT_DIR/../RaindropClient/apps/apple/project.yml"
     if [ -f "$project" ]; then
-        APNS_BUNDLE_ID="$(grep -E 'PRODUCT_BUNDLE_IDENTIFIER = [A-Za-z0-9.-]+;' "$project" \
-            | grep -vE 'Tests|Broadcast|LiveActivity|NotificationService' | head -n 1 \
-            | sed -E 's/.*= ([A-Za-z0-9.-]+);/\1/')"
+        # The app's own, not one of the extensions inside it, whose ids begin with it.
+        APNS_BUNDLE_ID="$(sed -n -E 's/^ *PRODUCT_BUNDLE_IDENTIFIER: *"?([A-Za-z0-9.-]+)"? *$/\1/p' "$project" \
+            | grep -vE 'Tests|Broadcast|LiveActivity|NotificationService' | head -n 1 || true)"
     fi
 fi
 

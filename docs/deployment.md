@@ -1,15 +1,21 @@
 # Deploying to a server
 
-[`deploy.sh`](../deploy.sh) puts the server on a machine you reach over SSH that runs Docker. It exports a git
-ref of this repository and one of the sibling [RaindropProto](../../RaindropProto/README.md) (the wire protocol
-the server compiles), builds the image on that machine with the same `docker-compose.yml` you
-[use locally](local-development-and-docker.md), restarts the `server` service, and checks that the server came
-back as the same server.
+[`deploy.sh`](../deploy.sh) puts the server on a Linux machine you reach over SSH, and checks that it came back
+as the same server. It deploys a git ref of this repository and one of the sibling
+[RaindropProto](../../RaindropProto/README.md) (the wire protocol the server compiles), in one of two modes:
+
+- **docker** (the default) builds the image on that machine with the same `docker-compose.yml` you
+  [use locally](local-development-and-docker.md) and restarts the `server` service.
+- **bare** (bare metal) builds on your machine and installs the server, PostgreSQL and LiveKit as the machine's
+  own services. See [Bare metal](#bare-metal).
+
+Most of this page is about docker mode.
 
 ## Contents
 
 - [Running `deploy.sh`](#running-deploysh)
   - [Where it deploys to](#where-it-deploys-to)
+- [Bare metal](#bare-metal)
 - [What a deploy does](#what-a-deploy-does)
   - [The identity check](#the-identity-check)
   - [What is refused](#what-is-refused)
@@ -27,7 +33,10 @@ back as the same server.
 ## Running `deploy.sh`
 
 ```bash
-./deploy.sh                  # deploy HEAD, after showing the plan and asking
+./deploy.sh test             # deploy HEAD to the test server, after showing the plan and asking
+./deploy.sh prod             # the same to the production server
+./deploy.sh                  # the only server set up; with both set up, one has to be named
+./deploy.sh test --mode bare # install without Docker (remembered for that target)
 ./deploy.sh --ref v1.0.2     # any tag, branch or commit; deploying an older one is the rollback
 ./deploy.sh --dry-run        # check the server and print the plan, change nothing
 ./deploy.sh --yes            # no confirmation prompt
@@ -37,18 +46,53 @@ back as the same server.
 
 ### Where it deploys to
 
-No target is built in. The first run asks for the server's address, the SSH user and the directory, explaining
-each and linking to Docker's install pages. It remembers the answers in `deploy.local.env` beside the script,
-which git ignores and `push-setup.sh` reads too.
+No server is built in. There are two targets, `test` and `prod`, meant for a server to try builds on and the one
+people use. The first run of each asks for the server's address, the SSH user, the directory and the mode. It
+remembers the answers in `deploy.local.env` beside the script (`TEST_*` and `PROD_*`), which git ignores.
+`push-setup.sh` reads the production server's. Lines written by earlier versions (`DEPLOY_*`) count as
+production.
 
-The flags `--host`, `--user` and `--dir`, and the environment variables `DEPLOY_HOST`, `DEPLOY_USER` and
-`DEPLOY_DIR`, override what it remembers. `--host` may be a name from `~/.ssh/config`. The directory is
+The flags `--host`, `--user`, `--dir` and `--mode`, and the environment variables `DEPLOY_HOST`, `DEPLOY_USER`,
+`DEPLOY_DIR` and `DEPLOY_MODE`, override what it remembers. `--host` may be a name from `~/.ssh/config`. The directory is
 `raindrop` in that user's home unless told otherwise.
 
 RaindropProto is read from `../RaindropProto`, or from where `--proto-dir` or `DEPLOY_PROTO_DIR` points, at its
 `HEAD` unless `--proto-ref` says otherwise.
 
 The examples below write `<user>@<host>` for the target you gave.
+
+## Bare metal
+
+In bare mode [`deploy-bare-metal.sh`](../deploy-bare-metal.sh) does the server's part. Your machine needs the
+.NET SDK: the server is published there, self-contained, for the server's processor and C library, so the server
+needs no .NET. The server needs systemd or OpenRC, and one of `apt`, `dnf`, `yum`, `zypper`, `pacman` or `apk`
+(on Alpine, install `bash` first). The script detects these. The `dnf`, `yum`, `zypper`, `pacman`, `apk` and
+OpenRC paths have not been tried on a real machine yet.
+
+Installing needs root. When `sudo` wants a password, `deploy.sh` asks for it on your terminal. Without a
+terminal it uploads the build and prints the one command that finishes the deploy.
+
+A deploy installs what is missing (PostgreSQL, the libraries .NET needs, the LiveKit release that
+`docker-compose.yml` pins, checked against its checksum), generates the passwords, runs `ServerCli check` with
+the new build, and swaps it in. If the server then does not answer, or answers with another identity key, the
+previous build is put back. A build that changed the database schema cannot be undone that way, because an older
+server refuses a newer database.
+
+| Path | What it is |
+|---|---|
+| `/opt/raindrop`, `/opt/raindrop.previous` | The server and the build before it |
+| `/var/lib/raindrop` | Identity key, TLS certificate, attachments, dashboard account. Never removed |
+| `/etc/raindrop` | `server.env` and `livekit.env` (secrets), `livekit.yaml`, `public.env` |
+
+Back up `/var/lib/raindrop`, `/etc/raindrop` and the `raindrop` database. Settings you add to `server.env` are
+kept. Logs are in `journalctl -u raindrop` (OpenRC: `/var/log/raindrop.log`). The service has no console, so
+use the [dashboard](dashboard.md) to manage the server.
+
+A firewall that is already on (`ufw` or `firewalld`) gets Raindrop's ports opened; none is turned on. With
+`ufw`, the dashboard's port is opened to the local network only. The push gateway is not installed in this mode.
+
+A Docker install is not converted: bare mode refuses a deploy directory holding one, and docker mode refuses a
+bare-metal server.
 
 ## What a deploy does
 
@@ -154,10 +198,9 @@ It holds:
 
 - Generated passwords, read from `/dev/urandom`, so the server needs no `openssl`. None is printed.
 - `RAINDROP_DEV_WIPE_DATABASE=false`.
-- `LIVEKIT_NODE_IP`, the address LiveKit tells clients to send audio to. It is the target's address when that is
-  an IPv4 address (a name from `~/.ssh/config` is looked up first), and `127.0.0.1` otherwise. That works just as
-  well, because the signalling relay points each client at the address it reached the server by
-  ([Voice](voice.md#finding-livekits-address)).
+- `LIVEKIT_NODE_IP=127.0.0.1`. The signalling relay replaces it with the address each client reached the server
+  by, so calls work from the LAN and from outside it ([Voice](voice.md#finding-livekits-address)). Any other
+  address is given to every client as it is.
 - Postgres bound to `127.0.0.1` rather than published to the network, since only the server container talks to
   it.
 
@@ -166,6 +209,8 @@ deploy generates only what the server could not safely run on, naming each one i
 
 - `LIVEKIT_API_SECRET` that is missing, shorter than 32 characters, or the one that releases up to 26.12.0
   Beta 2 shipped in `raindrop.json`
+- `LIVEKIT_NODE_IP` that is one of the server's own addresses, which earlier versions of `deploy.sh` wrote. It goes
+  back to `127.0.0.1`, because clients on other networks cannot reach a LAN address
 - `MSSQL_SA_PASSWORD` that is missing (Compose asks for it even though SQL Server is not started)
 - `POSTGRES_PASSWORD` that is missing or still the placeholder, but only before `data/postgres` exists, because
   the database keeps the password it was made with
